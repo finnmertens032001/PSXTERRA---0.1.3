@@ -73,13 +73,13 @@ export interface TileProviderStats {
 }
 
 const IMAGERY_MAX_CACHE = 220;
-const DEM_MAX_CACHE = 140;
-const WATER_MAX_CACHE = 180;
+const DEM_MAX_CACHE = 220;
+const WATER_MAX_CACHE = 240;
 const WATER_MASK_SIZE = 128;
-const FAIL_COOLDOWN_MS = 20_000;
-const IMAGERY_CONCURRENCY = 6;
-const DEM_CONCURRENCY = 6;
-const WATER_CONCURRENCY = 6;
+const FAIL_COOLDOWN_MS = 12_000;
+const IMAGERY_CONCURRENCY = 8;
+const DEM_CONCURRENCY = 12;
+const WATER_CONCURRENCY = 10;
 
 /**
  * Applies restrained PS1-era visual treatment to satellite imagery ONCE at load time:
@@ -185,6 +185,10 @@ export class GlobeTileProvider {
     this.psxStyleStrength = opts.psxStyleStrength ?? 0.35;
     this.useIdb = opts.useIdb ?? true;
     this.decoder = opts.decoder ?? createBrowserImageDecoder();
+    if (this.useIdb) {
+      // Warm IDB connection eagerly so the very first visible tiles don't stall waiting for open()
+      void this.getIdb();
+    }
   }
 
   private getIdb(): Promise<SimpleIdbCache | null> {
@@ -366,6 +370,25 @@ export class GlobeTileProvider {
       return false;
     }
     return true;
+  }
+
+  isWaterInCooldown(z: number, x: number, y: number): boolean {
+    const key = tileKey(z, wrapTileX(x, z), y);
+    const at = this.waterFailed.get(key);
+    if (at === undefined) return false;
+    if (Date.now() - at > FAIL_COOLDOWN_MS) {
+      this.waterFailed.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  isDemInFlight(z: number, x: number, y: number): boolean {
+    return this.activeDemKeys.has(tileKey(z, wrapTileX(x, z), y));
+  }
+
+  isWaterInFlight(z: number, x: number, y: number): boolean {
+    return this.activeWaterKeys.has(tileKey(z, wrapTileX(x, z), y));
   }
 
   /** Requests an Esri imagery tile via priority queue + LRU + IDB cache. */
@@ -574,6 +597,16 @@ export class GlobeTileProvider {
         this.demQueue.cancel(key);
       }
     }
+  }
+
+  /** Updates priority of an already-queued DEM request when camera focus shifts. */
+  updateDemPriority(z: number, x: number, y: number, priority: number): void {
+    this.demQueue.updatePriority(tileKey(z, wrapTileX(x, z), y), priority);
+  }
+
+  /** Updates priority of an already-queued water-mask request when camera focus shifts. */
+  updateWaterPriority(z: number, x: number, y: number, priority: number): void {
+    this.waterQueue.updatePriority(tileKey(z, wrapTileX(x, z), y), priority);
   }
 
   /** Cancels any pending/active water-mask requests whose tile keys are NOT in `keepKeys`. */

@@ -30,6 +30,7 @@ import {
 import { evaluateRetroTopoRgb } from './retroTopoStyle';
 import type { GlobeTileProvider } from './tileProvider';
 import {
+  closestPointOnTileBounds,
   computeAltitudeForFootprint,
   computeAtmosphereFactor,
   computeMaxTiltForAltitude,
@@ -38,6 +39,7 @@ import {
   deltaToLocalTangent,
   EARTH_RADIUS_M,
   horizonDotThreshold,
+  isTileVisibleFromHorizon,
   lerpAltitudeLog,
   localTangentToLatLon,
   MAX_ALTITUDE_M,
@@ -69,8 +71,11 @@ export interface UnifiedGlobeCallbacks {
 
 const GRID_SEG = 16; // 17×17 vertices per tile + 4-edge downward skirt
 const GRID_N = GRID_SEG + 1;
-const MAX_VISIBLE_LEAVES = 56;
-const MAX_CACHED_TILES = 112;
+const MAX_VISIBLE_LEAVES = 76;
+const MAX_CACHED_TILES = 168;
+const WATER_MIN_ZOOM = 6;
+const TILE_RETRY_DELAY_MS = 4_000;
+const BUILD_BUDGET_MS = 9;
 const FOOTPRINT_SAMPLES_PER_EDGE = 24;
 const DRAG_CLICK_PX = 5;
 const VELOCITY_WINDOW_MS = 85;
@@ -98,6 +103,9 @@ interface TileNode {
   needsTexOnly: boolean;
   lastUsedFrame: number;
   meanElevM: number;
+  maxElevM: number;
+  demRetryAfterMs: number;
+  waterRetryAfterMs: number;
   hasRealSurface: boolean;
   childrenKeys: [string, string, string, string] | null;
 }
@@ -750,7 +758,7 @@ export class UnifiedGlobeRenderer {
 
     const bounds = computeTileGeoBounds(z, wx, y);
     const basis = computeTangentBasisEcef(bounds.centerLat, bounds.centerLon);
-    const texRes = z >= 11 ? 256 : 128;
+    const texRes = z >= 12 ? 256 : 128;
     const texRgba = new Uint8Array(texRes * texRes * 4);
     const tex = new THREE.DataTexture(texRgba, texRes, texRes, THREE.RGBAFormat);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -800,6 +808,9 @@ export class UnifiedGlobeRenderer {
       needsTexOnly: false,
       lastUsedFrame: this.frameCounter,
       meanElevM: 0,
+      maxElevM: 0,
+      demRetryAfterMs: 0,
+      waterRetryAfterMs: 0,
       hasRealSurface: false,
       childrenKeys: null,
     };
@@ -813,52 +824,86 @@ export class UnifiedGlobeRenderer {
     return node;
   }
 
-  private ensureNodeDataRequested(node: TileNode): void {
-    const coord: TileCoord = { z: node.z, x: node.x, y: node.y };
-    const distScore = 1 - sphereDot(this.camLat, this.camLon, node.bounds.centerLat, node.bounds.centerLon);
-    const prio = node.z * 5 + distScore * 20;
+  private computeTilePriority(bounds: TileGeoBounds, z: number): number {
+    const closest = closestPointOnTileBounds(this.camLat, this.camLon, bounds);
+    const dot = clamp(sphereDot(this.camLat, this.camLon, closest.lat, closest.lon), -1, 1);
+    const angDist = Math.acos(dot);
+    const viewAng = Math.max(0.0002, Math.acos(clamp(EARTH_RADIUS_M / (EARTH_RADIUS_M + this.altitudeM), -1, 1)));
+    const distWeight = closest.inside ? 0 : Math.min(20, (angDist / viewAng) * 16);
+    // Favor exact focus tile under the crosshair first, then lower ancestor zoom levels
+    return distWeight + z * 1.4;
+  }
 
-    if (!node.demRequested) {
-      node.demRequested = true;
+  private ensureNodeDataRequested(node: TileNode, prioOverride?: number): void {
+    const coord: TileCoord = { z: node.z, x: node.x, y: node.y };
+    const now = performance.now();
+    const prio = prioOverride ?? this.computeTilePriority(node.bounds, node.z);
+
+    if (!node.demLoaded) {
       if (this.tiles.peekDem(node.z, node.x, node.y)) {
         node.demLoaded = true;
+        node.demRequested = true;
         node.needsRebuild = true;
-      } else {
+      } else if (!node.demRequested && now >= node.demRetryAfterMs) {
+        node.demRequested = true;
         this.tiles
           .fetchDem(coord, prio)
           .then(() => {
             if (this.disposed || this.tileNodes.get(node.key) !== node) return;
             node.demLoaded = true;
+            node.demRetryAfterMs = 0;
             node.needsRebuild = true;
           })
-          .catch(() => {
+          .catch((err) => {
             if (this.disposed || this.tileNodes.get(node.key) !== node) return;
-            // Allow tile to render cleanly using ancestor DEM fallback
-            node.demLoaded = true;
-            node.needsRebuild = true;
+            const isAbort = err instanceof DOMException && err.name === 'AbortError';
+            // Reset on abort so returning to this tile ALWAYS re-requests real DEM instead of freezing blank
+            node.demRequested = false;
+            if (!isAbort) {
+              node.demRetryAfterMs = performance.now() + TILE_RETRY_DELAY_MS;
+              if (node.z === MIN_TILE_ZOOM || this.tiles.peekDemWithFallback(node.z, node.x, node.y, MIN_TILE_ZOOM)) {
+                node.needsRebuild = true;
+              }
+            }
           });
+      } else if (node.demRequested) {
+        this.tiles.updateDemPriority(node.z, node.x, node.y, prio);
       }
     }
 
-    if (!node.waterRequested) {
-      node.waterRequested = true;
+    // Skip water masks on planet/continent scales (z <= 5) and pure deep-ocean tiles (saves ~40% HTTP traffic)
+    if (node.z < WATER_MIN_ZOOM || (node.demLoaded && node.maxElevM < -15)) {
+      node.waterLoaded = true;
+      return;
+    }
+
+    if (!node.waterLoaded) {
       if (this.tiles.peekWaterMask(node.z, node.x, node.y)) {
         node.waterLoaded = true;
-        node.needsTexOnly = true;
-      } else {
+        node.waterRequested = true;
+        if (node.hasRealSurface) node.needsTexOnly = true;
+      } else if (!node.waterRequested && now >= node.waterRetryAfterMs) {
+        node.waterRequested = true;
         this.tiles
-          .fetchWaterMask(coord, prio + 2)
+          .fetchWaterMask(coord, prio + 3)
           .then(() => {
             if (this.disposed || this.tileNodes.get(node.key) !== node) return;
             node.waterLoaded = true;
+            node.waterRetryAfterMs = 0;
             if (node.hasRealSurface) {
               node.needsTexOnly = true;
             }
           })
-          .catch(() => {
+          .catch((err) => {
             if (this.disposed || this.tileNodes.get(node.key) !== node) return;
-            node.waterLoaded = true;
+            const isAbort = err instanceof DOMException && err.name === 'AbortError';
+            node.waterRequested = false;
+            if (!isAbort) {
+              node.waterRetryAfterMs = performance.now() + TILE_RETRY_DELAY_MS;
+            }
           });
+      } else if (node.waterRequested) {
+        this.tiles.updateWaterPriority(node.z, node.x, node.y, prio + 3);
       }
     }
   }
@@ -873,6 +918,7 @@ export class UnifiedGlobeRenderer {
       const coreVerts = GRID_N * GRID_N;
       const edgeElev = new Float32Array(4 * GRID_N);
       let elevSum = 0;
+      let maxElev = -Infinity;
 
       for (let iz = 0; iz < GRID_N; iz++) {
         const v = iz / GRID_SEG;
@@ -889,6 +935,7 @@ export class UnifiedGlobeRenderer {
               clamp(match.vOffset + v * match.uvScale, 0, 1),
             );
           }
+          if (elevM > maxElev) maxElev = elevM;
           // Subtle visual relief floor for ocean bathymetry so continents sit cleanly above seas
           const dispElev = elevM <= 0.5 ? 0 : elevM;
           const pt = deltaToLocalTangent(bounds.centerLat, bounds.centerLon, 0, lat, lon, dispElev);
@@ -903,6 +950,7 @@ export class UnifiedGlobeRenderer {
         }
       }
       node.meanElevM = elevSum / coreVerts;
+      node.maxElevM = demMatch && maxElev > -Infinity ? maxElev : 0;
 
       // Write downward 4-edge skirts cleanly tucked underneath neighboring LOD levels
       const skirtDropM = clamp(bounds.spanMeters * 0.016, 18, 22_000);
@@ -1040,7 +1088,8 @@ export class UnifiedGlobeRenderer {
     const keepDem = new Set<string>();
     const keepWater = new Set<string>();
     const isInteracting = this.pointers.size > 0;
-    const maxBuildsThisFrame = isInteracting ? 1 : 2;
+    const maxBuildsThisFrame = isInteracting ? 2 : 5;
+    const buildStartMs = performance.now();
     let buildsDone = 0;
     let maxZoomSeen = MIN_TILE_ZOOM;
     let pendingCount = 0;
@@ -1061,28 +1110,32 @@ export class UnifiedGlobeRenderer {
     const camZ = Math.sin(this.pitch) * Math.cos(this.yaw) * this.altitudeM;
     const tanHalf = Math.tan(((this.camera.fov * 0.5) * Math.PI) / 180);
 
+    const canBuildMore = () =>
+      buildsDone < maxBuildsThisFrame &&
+      (buildsDone === 0 || performance.now() - buildStartMs < BUILD_BUDGET_MS);
+
     const makeCandidate = (z: number, x: number, y: number): Candidate | null => {
       const bounds = computeTileGeoBounds(z, x, y);
-      const dot = sphereDot(this.camLat, this.camLon, bounds.centerLat, bounds.centerLon);
-      if (dot < horizonDotThreshold(this.altitudeM, bounds.angularRadiusRad)) return null;
+      if (!isTileVisibleFromHorizon(this.camLat, this.camLon, this.altitudeM, bounds)) return null;
       const node = this.getOrCreateNode(z, x, y);
       this.ensureNodeDataRequested(node);
       if (!node.demLoaded || !node.waterLoaded) pendingCount++;
       keepDem.add(node.key);
       keepWater.add(node.key);
-      if ((node.needsRebuild || node.needsTexOnly) && buildsDone < maxBuildsThisFrame) {
+      if ((node.needsRebuild || node.needsTexOnly) && canBuildMore()) {
         this.rebuildTileGeometryAndTexture(node, !node.needsRebuild && node.needsTexOnly);
         buildsDone++;
       }
+      const closest = closestPointOnTileBounds(this.camLat, this.camLon, bounds);
       const rel = deltaToLocalTangent(
         this.camLat,
         this.camLon,
         this.anchorElevM,
-        bounds.centerLat,
-        bounds.centerLon,
+        closest.lat,
+        closest.lon,
         node.meanElevM,
       );
-      const distM = Math.max(120, Math.hypot(rel.x - camX, rel.y - camY, rel.z - camZ) - bounds.spanMeters * 0.45);
+      const distM = Math.max(120, Math.hypot(rel.x - camX, rel.y - camY, rel.z - camZ));
       const projectedPx = (bounds.spanMeters / (2 * distM * tanHalf)) * this.viewportH;
       const wantsSplit = shouldSplitTile({
         z,
@@ -1101,6 +1154,22 @@ export class UnifiedGlobeRenderer {
         const c = makeCandidate(MIN_TILE_ZOOM, x, y);
         if (c) frontier.push(c);
       }
+    }
+
+    // Safety net: guarantee the root z=2 tile containing the camera is never missing from frontier
+    if (frontier.length === 0) {
+      const n2 = 4;
+      const camLatR = (clamp(this.camLat, -85.05, 85.05) * Math.PI) / 180;
+      const rx = wrapTileX(Math.floor(((normalizeLon(this.camLon) + 180) / 360) * n2), MIN_TILE_ZOOM);
+      const ry = clamp(Math.floor(((1 - Math.log(Math.tan(camLatR) + 1 / Math.cos(camLatR)) / Math.PI) * 0.5) * n2), 0, n2 - 1);
+      const node = this.getOrCreateNode(MIN_TILE_ZOOM, rx, ry);
+      this.ensureNodeDataRequested(node, 0);
+      keepDem.add(node.key);
+      keepWater.add(node.key);
+      if (!node.hasRealSurface) {
+        this.rebuildTileGeometryAndTexture(node, false);
+      }
+      frontier.push({ node, distM: this.altitudeM, score: 9999, wantsSplit: true });
     }
 
     while (frontier.length < MAX_VISIBLE_LEAVES) {
@@ -1137,9 +1206,6 @@ export class UnifiedGlobeRenderer {
           if (!ch.node.hasRealSurface || !ch.node.demLoaded) {
             allReady = false;
           }
-        } else {
-          // Off-horizon child — check if we can safely skip it while parent isn't needed
-          allReady = allReady && true;
         }
       }
       // ATOMIC SWAP: parent stays drawn until all visible children have real surfaces (ZERO holes/z-fighting!)
@@ -1147,6 +1213,54 @@ export class UnifiedGlobeRenderer {
         frontier.splice(bestIdx, 1, ...builtChildren);
       } else {
         parent.wantsSplit = false;
+      }
+    }
+
+    // Parallel focus-ray prefetch: fire requests straight down to the target zoom tile
+    // containing (camLat, camLon) so zooming deep loads in ~1-2 round-trips instead of 10+ serial waits!
+    const focusLatR = (clamp(this.camLat, -85.05, 85.05) * Math.PI) / 180;
+    const focusU = (normalizeLon(this.camLon) + 180) / 360;
+    const focusV = (1 - Math.log(Math.tan(focusLatR) + 1 / Math.cos(focusLatR)) / Math.PI) * 0.5;
+    for (let pz = MIN_TILE_ZOOM + 1; pz <= MAX_TILE_ZOOM; pz++) {
+      const pn = Math.pow(2, pz);
+      const px = wrapTileX(Math.floor(focusU * pn), pz);
+      const py = clamp(Math.floor(focusV * pn), 0, pn - 1);
+      const pb = computeTileGeoBounds(pz, px, py);
+      const pNode = this.tileNodes.get(tileKey(pz, px, py));
+      const pKey = tileKey(pz, px, py);
+      keepDem.add(pKey);
+      if (pz >= WATER_MIN_ZOOM) keepWater.add(pKey);
+      if (pNode) {
+        this.ensureNodeDataRequested(pNode, pz * 0.8);
+      } else {
+        const pCoord: TileCoord = { z: pz, x: px, y: py };
+        if (!this.tiles.peekDem(pz, px, py)) {
+          if (this.tiles.isDemInFlight(pz, px, py)) {
+            this.tiles.updateDemPriority(pz, px, py, pz * 0.8);
+          } else if (!this.tiles.isDemInCooldown(pz, px, py)) {
+            void this.tiles.fetchDem(pCoord, pz * 0.8).catch(() => {});
+          }
+        }
+        if (pz >= WATER_MIN_ZOOM && !this.tiles.peekWaterMask(pz, px, py)) {
+          if (this.tiles.isWaterInFlight(pz, px, py)) {
+            this.tiles.updateWaterPriority(pz, px, py, pz * 0.8 + 4);
+          } else if (!this.tiles.isWaterInCooldown(pz, px, py)) {
+            void this.tiles.fetchWaterMask(pCoord, pz * 0.8 + 4).catch(() => {});
+          }
+        }
+      }
+      // Stop prefetching once tile spans less than ~300 px at current altitude
+      if (
+        !shouldSplitTile({
+          z: pz - 1,
+          spanMeters: pb.spanMeters * 2,
+          distMeters: Math.max(120, this.altitudeM),
+          fovDeg: this.camera.fov,
+          viewportH: this.viewportH,
+          splitPxThreshold: 240,
+        })
+      ) {
+        break;
       }
     }
 

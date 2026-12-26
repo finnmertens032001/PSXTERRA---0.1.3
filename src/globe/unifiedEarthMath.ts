@@ -273,11 +273,49 @@ export function formatAltitude(altitudeM: number): string {
   return `${Math.round(altitudeM / 10) * 10} m`;
 }
 
+/**
+ * Computes the closest geographic point inside a tile's lat/lon box to (camLat, camLon),
+ * handling antimeridian wrapping cleanly. When the camera is inside the tile, returns (camLat, camLon).
+ */
+export function closestPointOnTileBounds(
+  camLat: number,
+  camLon: number,
+  bounds: TileGeoBounds,
+): { lat: number; lon: number; inside: boolean } {
+  const clampedLat = clamp(camLat, bounds.south, bounds.north);
+  const insideLat = camLat >= bounds.south && camLat <= bounds.north;
+  const halfLon = Math.abs(shortestLonDelta(bounds.west, bounds.east)) * 0.5;
+  const dLonFromCenter = shortestLonDelta(bounds.centerLon, camLon);
+  const insideLon = Math.abs(dLonFromCenter) <= halfLon;
+  const clampedLon = insideLon
+    ? normalizeLon(camLon)
+    : normalizeLon(bounds.centerLon + Math.sign(dLonFromCenter) * halfLon);
+  return { lat: clampedLat, lon: clampedLon, inside: insideLat && insideLon };
+}
+
 /** Returns angular distance threshold beyond which a tile center is behind the curved horizon. */
 export function horizonDotThreshold(altitudeM: number, tileAngularRadiusRad: number): number {
   const cosHorizon = clamp(EARTH_RADIUS_M / (EARTH_RADIUS_M + Math.max(0, altitudeM)), -1, 1);
   // Generous margin from orbit, tighter margin near ground so LOD budget stays focused near camera
-  const altMargin = altitudeM > 500_000 ? 0.08 : clamp((altitudeM / 500_000) * 0.08, 0.009, 0.08);
-  const angle = Math.acos(cosHorizon) + Math.min(0.45, tileAngularRadiusRad * 1.4 + altMargin);
+  const altMargin = altitudeM > 500_000 ? 0.08 : clamp((altitudeM / 500_000) * 0.08, 0.012, 0.08);
+  // Never cap tileAngularRadiusRad below the tile's real radius — z=2 tiles exceed 0.85 rad!
+  const angle = Math.acos(cosHorizon) + Math.min(Math.PI, tileAngularRadiusRad * 1.18 + altMargin);
   return angle >= Math.PI ? -1 : Math.cos(angle);
+}
+
+/**
+ * Exact horizon visibility test for a Web Mercator tile:
+ * guarantees a tile containing the camera (even at the far corner of a huge z=2 tile)
+ * is NEVER culled regardless of altitude.
+ */
+export function isTileVisibleFromHorizon(
+  camLat: number,
+  camLon: number,
+  altitudeM: number,
+  bounds: TileGeoBounds,
+): boolean {
+  const closest = closestPointOnTileBounds(camLat, camLon, bounds);
+  if (closest.inside) return true;
+  const dot = sphereDot(camLat, camLon, closest.lat, closest.lon);
+  return dot >= horizonDotThreshold(altitudeM, 0);
 }

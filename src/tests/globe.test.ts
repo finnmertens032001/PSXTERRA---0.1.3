@@ -24,12 +24,15 @@ import {
 import { classifyTopoWaterPixel, estimateTopoSnowLineM, evaluateRetroTopoRgb } from '../globe/retroTopoStyle';
 import { applySubtlePsxImageryStyle, GlobeTileProvider } from '../globe/tileProvider';
 import {
+  closestPointOnTileBounds,
   computeAtmosphereFactor,
   computeMaxTiltForAltitude,
   computeTileGeoBounds,
   deltaToLocalTangent,
   EARTH_RADIUS_M,
   formatAltitude,
+  horizonDotThreshold,
+  isTileVisibleFromHorizon,
   lerpAltitudeLog,
   localTangentToLatLon,
   MAX_TILE_ZOOM,
@@ -492,6 +495,59 @@ describe('unifiedEarthMath continuous space-to-pond precision', () => {
     expect(fb).not.toBeNull();
     expect(fb!.isExact).toBe(false);
     expect(fb!.match.tile).toEqual({ z: 10, x: 542, y: 366 });
+    provider.dispose();
+  });
+
+  it('never culls huge z=2 tiles containing the camera near corners or high latitudes', () => {
+    // Exact regression for Wales (51.8639 N, 3.5936 W) at 50.4 km altitude (inside corner of 2/1/1)
+    const walesTile = computeTileGeoBounds(2, 1, 1);
+    expect(isTileVisibleFromHorizon(51.8639, -3.5936, 50_400, walesTile)).toBe(true);
+    expect(sphereDot(51.8639, -3.5936, walesTile.centerLat, walesTile.centerLon)).toBeGreaterThanOrEqual(
+      horizonDotThreshold(50_400, walesTile.angularRadiusRad),
+    );
+    const insideWales = closestPointOnTileBounds(51.8639, -3.5936, walesTile);
+    expect(insideWales.inside).toBe(true);
+    expect(insideWales.lat).toBeCloseTo(51.8639, 5);
+    expect(insideWales.lon).toBeCloseTo(-3.5936, 5);
+
+    // Adjacent tile across prime meridian (2/2/1) is also visible from Wales at 50.4 km
+    const europeTile = computeTileGeoBounds(2, 2, 1);
+    expect(isTileVisibleFromHorizon(51.8639, -3.5936, 50_400, europeTile)).toBe(true);
+    const clampedEurope = closestPointOnTileBounds(51.8639, -3.5936, europeTile);
+    expect(clampedEurope.inside).toBe(false);
+    expect(clampedEurope.lon).toBeCloseTo(0, 4);
+
+    // Opposite-hemisphere tile is still culled cleanly
+    const antipodeTile = computeTileGeoBounds(2, 3, 3);
+    expect(isTileVisibleFromHorizon(51.8639, -3.5936, 50_400, antipodeTile)).toBe(false);
+
+    // Extreme corner near northern edge of z=2 (Iceland/Norway) at pond altitude (220 m)
+    const highLatTile = computeTileGeoBounds(2, 1, 1);
+    expect(isTileVisibleFromHorizon(66.2, -0.5, 220, highLatTile)).toBe(true);
+  });
+
+  it('tracks in-flight DEM/water requests accurately and exposes live priority updates', async () => {
+    let release!: () => void;
+    const decoder: ImageDecoder = {
+      async decodeImage() {
+        throw new Error('unused');
+      },
+      async decodeUrl() {
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        return makeFakeTerrarium(8, 8, 120);
+      },
+    };
+    const provider = new GlobeTileProvider({ useIdb: false, decoder });
+    expect(provider.isDemInFlight(8, 125, 84)).toBe(false);
+    const pending = provider.fetchDem({ z: 8, x: 125, y: 84 }, 20);
+    expect(provider.isDemInFlight(8, 125, 84)).toBe(true);
+    provider.updateDemPriority(8, 125, 84, 1);
+    release();
+    await pending;
+    expect(provider.isDemInFlight(8, 125, 84)).toBe(false);
+    expect(provider.peekDem(8, 125, 84)).toBeDefined();
     provider.dispose();
   });
 });
