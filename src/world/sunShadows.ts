@@ -26,26 +26,26 @@ export interface SunShadowPresetSpec {
 export const SUN_SHADOW_PRESETS: Record<SunShadowQuality, SunShadowPresetSpec> = {
   low: {
     mapSize: 1024,
-    halfExtentM: 48,
-    shadowRadius: 1.0,
-    bias: -0.0005,
-    normalBias: 0.06,
+    halfExtentM: 120,
+    shadowRadius: 1.2,
+    bias: -0.00026,
+    normalBias: 0.14,
     intensity: 0.72,
   },
   medium: {
-    mapSize: 1536,
-    halfExtentM: 74,
+    mapSize: 2048,
+    halfExtentM: 220,
     shadowRadius: 1.6,
-    bias: -0.00045,
-    normalBias: 0.055,
+    bias: -0.00024,
+    normalBias: 0.12,
     intensity: 0.74,
   },
   high: {
     mapSize: 2048,
-    halfExtentM: 94,
-    shadowRadius: 1.8,
-    bias: -0.0004,
-    normalBias: 0.045,
+    halfExtentM: 340,
+    shadowRadius: 1.7,
+    bias: -0.00021,
+    normalBias: 0.18,
     intensity: 0.76,
   },
 };
@@ -54,8 +54,50 @@ export const SUN_REBAKE_ANGLE_DEG = 0.5;
 export const SUN_REBAKE_ANGLE_RAD = (SUN_REBAKE_ANGLE_DEG * Math.PI) / 180;
 export const SUN_REBAKE_COS_THRESHOLD = Math.cos(SUN_REBAKE_ANGLE_RAD);
 export const SUN_REBAKE_MOVE_M = 4.0;
-export const SUN_SHADOW_DISTANCE_M = 260;
+export const SUN_SHADOW_DISTANCE_M = 480;
+export const SUN_SHADOW_CAM_FAR_PAD_M = 120;
+export const SUN_SHADOW_CAM_FAR = SUN_SHADOW_DISTANCE_M * 2 + SUN_SHADOW_CAM_FAR_PAD_M;
 export const SUN_SHADOW_MIN_ELEV_Y = 0.08;
+export const SUN_SHADOW_EDGE_FADE_MARKER = '/* psx-shadow-edge-fade */';
+
+const PCF_TAIL_REGEX =
+  /(vogelDiskSample\(\s*4,\s*5,\s*phi\s*\)\s*\*\s*radius,\s*shadowCoord\.z\s*\)\s*\)\s*\)\s*\*\s*0\.2;\s*\}\s*)return mix\(\s*1\.0,\s*shadow,\s*shadowIntensity\s*\);/;
+
+const PCF_FADE_RETURN = `${SUN_SHADOW_EDGE_FADE_MARKER}
+			float psxEdgeX = min( shadowCoord.x, 1.0 - shadowCoord.x );
+			float psxEdgeY = min( shadowCoord.y, 1.0 - shadowCoord.y );
+			float psxBoxEdge = smoothstep( 0.0, 0.16, min( psxEdgeX, psxEdgeY ) );
+			float psxRadialEdge = 1.0 - smoothstep( 0.74, 0.99, length( shadowCoord.xy - vec2( 0.5 ) ) * 2.0 );
+			#ifdef USE_REVERSED_DEPTH_BUFFER
+				float psxDepthFade = 1.0;
+			#else
+				float psxDepthFade = 1.0 - smoothstep( 0.90, 1.0, shadowCoord.z );
+			#endif
+			float psxEdgeFade = psxBoxEdge * psxRadialEdge * psxDepthFade;
+			return mix( 1.0, shadow, shadowIntensity * psxEdgeFade );`;
+
+/**
+ * Pure, idempotent patcher that adds a smooth radial/box/depth border fade to Three.js's
+ * PCFShadowMap getShadow() chunk so distant shadows dissolve naturally instead of snapping
+ * along a hard rectangular frustum boundary across lakes and shores.
+ */
+export function patchShadowChunkEdgeFade(source: string): string {
+  if (source.includes(SUN_SHADOW_EDGE_FADE_MARKER)) {
+    return source;
+  }
+  return source.replace(PCF_TAIL_REGEX, `$1${PCF_FADE_RETURN}`);
+}
+
+export function ensureShadowEdgeFadePatch(): boolean {
+  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  if (typeof chunk !== 'string') return false;
+  const patched = patchShadowChunkEdgeFade(chunk);
+  if (patched !== chunk) {
+    THREE.ShaderChunk.shadowmap_pars_fragment = patched;
+    return true;
+  }
+  return chunk.includes(SUN_SHADOW_EDGE_FADE_MARKER);
+}
 
 export interface SunShadowRebakeInput {
   hasBakedOnce: boolean;
@@ -179,6 +221,7 @@ export class SunShadowController {
   private bakedTargetZ = 0;
 
   constructor(renderer: THREE.WebGLRenderer, sun: THREE.DirectionalLight) {
+    ensureShadowEdgeFadePatch();
     this.renderer = renderer;
     this.sun = sun;
     renderer.shadowMap.enabled = false;
@@ -206,8 +249,9 @@ export class SunShadowController {
     const spec = SUN_SHADOW_PRESETS[quality];
     const sizeChanged = this.sun.shadow.mapSize.x !== spec.mapSize;
     const extentChanged = Math.abs(this.sun.shadow.camera.right - spec.halfExtentM) > 0.1;
+    const farChanged = Math.abs(this.sun.shadow.camera.far - SUN_SHADOW_CAM_FAR) > 1;
 
-    if (enabled === this.enabled && quality === this.quality && !sizeChanged) {
+    if (enabled === this.enabled && quality === this.quality && !sizeChanged && !extentChanged && !farChanged) {
       return;
     }
 
@@ -224,7 +268,7 @@ export class SunShadowController {
     this.sun.shadow.normalBias = spec.normalBias;
     this.sun.shadow.intensity = spec.intensity;
 
-    if (sizeChanged || extentChanged) {
+    if (sizeChanged || extentChanged || farChanged) {
       if (sizeChanged && this.sun.shadow.map) {
         this.sun.shadow.dispose();
       }
@@ -235,7 +279,7 @@ export class SunShadowController {
       cam.top = spec.halfExtentM;
       cam.bottom = -spec.halfExtentM;
       cam.near = 2;
-      cam.far = SUN_SHADOW_DISTANCE_M * 2 + 40;
+      cam.far = SUN_SHADOW_CAM_FAR;
       cam.updateProjectionMatrix();
     }
 

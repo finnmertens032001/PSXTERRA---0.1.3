@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import * as THREE from 'three';
 import {
   computeEffectiveShadowDir,
   computeTexelSnappedOrigin,
+  ensureShadowEdgeFadePatch,
+  patchShadowChunkEdgeFade,
   shouldRebakeSunShadow,
   SUN_REBAKE_ANGLE_DEG,
   SUN_REBAKE_MOVE_M,
+  SUN_SHADOW_CAM_FAR,
+  SUN_SHADOW_DISTANCE_M,
+  SUN_SHADOW_EDGE_FADE_MARKER,
   SUN_SHADOW_MIN_ELEV_Y,
   SUN_SHADOW_PRESETS,
 } from '../world/sunShadows';
@@ -220,6 +226,36 @@ describe('Zero-stutter directional sun shadows', () => {
     }
     mockStore.set('rtw_psx_options_v3', JSON.stringify({ graphics: { shadows: 'auto' } }));
     expect(loadOptions().graphics.shadows).toBe('medium');
+  });
+
+  it('extends shadow draw distance and smoothly fades PCF frustum borders idempotently', () => {
+    expect(SUN_SHADOW_PRESETS.low.halfExtentM).toBeGreaterThanOrEqual(120);
+    expect(SUN_SHADOW_PRESETS.medium.halfExtentM).toBeGreaterThanOrEqual(220);
+    expect(SUN_SHADOW_PRESETS.high.halfExtentM).toBeGreaterThanOrEqual(340);
+    expect(SUN_SHADOW_DISTANCE_M).toBeGreaterThanOrEqual(450);
+    expect(SUN_SHADOW_CAM_FAR).toBeGreaterThanOrEqual(SUN_SHADOW_DISTANCE_M * 2 + 80);
+
+    const original = THREE.ShaderChunk.shadowmap_pars_fragment;
+    const patchedOnce = patchShadowChunkEdgeFade(original);
+    const patchedTwice = patchShadowChunkEdgeFade(patchedOnce);
+
+    expect(patchedOnce).toContain(SUN_SHADOW_EDGE_FADE_MARKER);
+    expect(patchedOnce).toContain('psxRadialEdge');
+    expect(patchedOnce).toContain('smoothstep( 0.0, 0.16,');
+    expect(patchedOnce).toContain('smoothstep( 0.74, 0.99,');
+    expect(patchedOnce).toContain('smoothstep( 0.90, 1.0,');
+    // Strictly one patch inserted (PCF branch only); idempotent on repeated calls
+    expect(patchedOnce.split(SUN_SHADOW_EDGE_FADE_MARKER).length - 1).toBe(1);
+    expect(patchedTwice).toBe(patchedOnce);
+    // All non-PCF fallback return lines remain untouched
+    const returnLineRe = /return mix\(\s*1\.0,\s*shadow,\s*shadowIntensity\s*\);/g;
+    const origCount = original.match(returnLineRe)?.length ?? 0;
+    const patchedCount = patchedOnce.match(returnLineRe)?.length ?? 0;
+    expect(origCount).toBeGreaterThanOrEqual(3);
+    expect(patchedCount).toBe(origCount - 1);
+
+    expect(ensureShadowEdgeFadePatch()).toBe(true);
+    expect(THREE.ShaderChunk.shadowmap_pars_fragment).toContain(SUN_SHADOW_EDGE_FADE_MARKER);
   });
 });
 
