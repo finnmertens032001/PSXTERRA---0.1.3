@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeTerrariumRgba, sampleDemBilinear, terrariumUrl } from '../data/elevation';
 import { esriImageryUrl } from '../data/imagery';
 import { stylizeSatelliteBuffer } from '../data/satStyle';
 import { LruCache } from '../data/cache';
+import {
+  buildPlaceQueryVariants,
+  dedupePlaceResults,
+  foldDiacritics,
+  resetPlaceSearchState,
+  searchPlaceNominatim,
+} from '../data/nominatim';
 import { EARTHY_TERRAIN_PALETTE } from '../style/palettes';
 
 describe('elevation & imagery clients', () => {
@@ -66,4 +73,87 @@ describe('cache', () => {
     expect(c.get('a')).toBe(1);
     expect(c.get('c')).toBe(3);
   });
+});
+
+describe('place search lookalike and transliteration variants', () => {
+  it('generates Icelandic thorn and transliteration variants for Pórsmörk and ASCII spellings', () => {
+    const v1 = buildPlaceQueryVariants('Pórsmörk');
+    expect(v1[0]).toBe('Pórsmörk');
+    expect(v1).toContain('Þórsmörk');
+    expect(v1).toContain('Thórsmörk');
+
+    const v2 = buildPlaceQueryVariants('porsmork');
+    expect(v2).toContain('þorsmork');
+    expect(v2).toContain('thorsmork');
+
+    const v3 = buildPlaceQueryVariants('Thorsmork');
+    expect(v3).toContain('Þorsmork');
+
+    const v4 = buildPlaceQueryVariants('Grossglockner');
+    expect(v4).toContain('Großglockner');
+
+    expect(buildPlaceQueryVariants('Lake Garda')).toEqual(['Lake Garda']);
+  });
+
+  it('folds diacritics and special Latin letters consistently', () => {
+    expect(foldDiacritics('Þórsmörk')).toBe('Thorsmork');
+    expect(foldDiacritics('Großglockner')).toBe('Grossglockner');
+    expect(foldDiacritics('Tromsø')).toBe('Tromso');
+    expect(foldDiacritics('Łódź')).toBe('Lodz');
+  });
+
+  it('deduplicates nearly identical place coordinates while preserving priority order', () => {
+    const merged = dedupePlaceResults([
+      [{ displayName: 'Þórsmörk, Iceland', lat: 63.6801, lon: -19.4832 }],
+      [
+        { displayName: 'Thorsmork Valley, Iceland', lat: 63.6804, lon: -19.4831 },
+        { displayName: 'Skógar, Iceland', lat: 63.5297, lon: -19.5122 },
+      ],
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0].displayName).toBe('Þórsmörk, Iceland');
+    expect(merged[1].displayName).toBe('Skógar, Iceland');
+  });
+
+  it('circuit-breaks Photon after a failure and skips it on subsequent Nominatim fallback searches', async () => {
+    resetPlaceSearchState();
+    let photonCalls = 0;
+    let nominatimCalls = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('photon.komoot.io')) {
+        photonCalls++;
+        throw new Error('Photon unreachable');
+      }
+      nominatimCalls++;
+      if (url.includes(encodeURIComponent('Þórsmörk'))) {
+        return {
+          ok: true,
+          json: async () => [
+            { display_name: 'Þórsmörk, Iceland', lat: '63.6801', lon: '-19.4832' },
+          ],
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const first = await searchPlaceNominatim('Pórsmörk');
+      expect(first[0]?.displayName).toBe('Þórsmörk, Iceland');
+      expect(photonCalls).toBe(2);
+      expect(nominatimCalls).toBe(2);
+
+      // Second query must skip Photon immediately during cooldown
+      const second = await searchPlaceNominatim('Þórsmörk');
+      expect(second[0]?.displayName).toBe('Þórsmörk, Iceland');
+      expect(photonCalls).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+      resetPlaceSearchState();
+    }
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetPlaceSearchState();
 });

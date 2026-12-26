@@ -83,7 +83,9 @@ export class RegionSelectorScreen {
 
   // Search state
   private searchAbort: AbortController | null = null;
+  private searchDebounceTimer: number | null = null;
   private searchCache = new Map<string, PlaceSearchResult[]>();
+  private readonly _onDocPointerDown: (e: PointerEvent) => void;
 
   // DOM references
   private readonly searchInput: HTMLInputElement;
@@ -177,9 +179,16 @@ export class RegionSelectorScreen {
 
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'text';
+    this.searchInput.autocomplete = 'off';
     this.searchInput.placeholder = 'Search place (e.g. Lake Garda) or paste lat, lon…';
     this.searchInput.className = 'aq-input min-w-0 flex-1 px-2.5 py-1.5 text-[11px]';
     this.searchInput.setAttribute('aria-label', 'Search geographical location or coordinates');
+    this.searchInput.addEventListener('input', () => this.handleSearchInput());
+    this.searchInput.addEventListener('focus', () => {
+      if (this.resultsList.childElementCount > 0 && this.searchInput.value.trim().length >= 2) {
+        this.resultsWrap.classList.remove('hidden');
+      }
+    });
 
     this.searchBtn = createAqButton('Search', {
       variant: 'aqua',
@@ -348,6 +357,14 @@ export class RegionSelectorScreen {
     };
     window.addEventListener('keydown', this._onKeyDown);
 
+    this._onDocPointerDown = (e) => {
+      if (!this.visible || this.resultsWrap.classList.contains('hidden')) return;
+      const target = e.target as Node | null;
+      if (target && (searchForm.contains(target) || this.resultsWrap.contains(target))) return;
+      this.hideResults();
+    };
+    document.addEventListener('pointerdown', this._onDocPointerDown);
+
     this.updateSelectionUi();
     this.updateMapSizeUi();
   }
@@ -440,7 +457,59 @@ export class RegionSelectorScreen {
     }
   }
 
-  private async handleSearch(): Promise<void> {
+  private clearSearchDebounce(): void {
+    if (this.searchDebounceTimer !== null) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = null;
+    }
+  }
+
+  private handleSearchInput(): void {
+    this.clearSearchDebounce();
+    const query = this.searchInput.value.trim();
+    if (!query) {
+      this.searchAbort?.abort();
+      this.searchAbort = null;
+      this.searchBtn.disabled = false;
+      this.hideResults();
+      return;
+    }
+
+    const parsed = parseCoordinates(query);
+    if (parsed) {
+      this.searchAbort?.abort();
+      this.searchAbort = null;
+      this.searchBtn.disabled = false;
+      const label = `${parsed.lat.toFixed(4)}, ${parsed.lon.toFixed(4)}`;
+      this.renderSearchResults([{ displayName: label, lat: parsed.lat, lon: parsed.lon }], null);
+      return;
+    }
+
+    if (query.length < 2) {
+      this.searchAbort?.abort();
+      this.searchAbort = null;
+      this.searchBtn.disabled = false;
+      this.hideResults();
+      return;
+    }
+
+    const cached = this.searchCache.get(query.toLowerCase());
+    if (cached) {
+      this.searchAbort?.abort();
+      this.searchAbort = null;
+      this.searchBtn.disabled = false;
+      this.renderSearchResults(cached, cached.length === 0 ? 'No matching places found.' : null);
+      return;
+    }
+
+    this.searchDebounceTimer = window.setTimeout(() => {
+      this.searchDebounceTimer = null;
+      void this.handleSearch(true);
+    }, 350);
+  }
+
+  private async handleSearch(isLive = false): Promise<void> {
+    this.clearSearchDebounce();
     const query = this.searchInput.value.trim();
     if (!query) return;
 
@@ -454,15 +523,20 @@ export class RegionSelectorScreen {
     const normKey = query.toLowerCase();
     const cached = this.searchCache.get(normKey);
     if (cached) {
-      this.renderSearchResults(cached, null);
+      this.renderSearchResults(cached, cached.length === 0 ? 'No matching places found.' : null);
       return;
     }
 
     this.searchAbort?.abort();
     const ctrl = new AbortController();
     this.searchAbort = ctrl;
-    this.searchBtn.disabled = true;
-    this.renderSearchResults([], 'Searching OpenStreetMap Nominatim…');
+    if (!isLive) {
+      this.searchBtn.disabled = true;
+    }
+    this.renderSearchResults(
+      [],
+      isLive ? 'Searching suggestions…' : 'Searching places…',
+    );
 
     try {
       const results = await searchPlaceNominatim(query, ctrl.signal);
@@ -613,6 +687,7 @@ export class RegionSelectorScreen {
     }
     this.visible = false;
     this.stopLoop();
+    this.clearSearchDebounce();
     this.searchAbort?.abort();
     this.searchAbort = null;
     this.tiles.cancelAllRequests();
@@ -638,6 +713,7 @@ export class RegionSelectorScreen {
 
   dispose(): void {
     window.removeEventListener('keydown', this._onKeyDown);
+    document.removeEventListener('pointerdown', this._onDocPointerDown);
     this.hide();
     this.tiles.dispose();
     this.el.remove();
