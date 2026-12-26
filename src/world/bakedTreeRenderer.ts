@@ -761,18 +761,20 @@ function makeBakedTierMaterial(
       `;
 
     const contrastAndFogBlock = `#ifdef USE_FOG
-            float distBlend = smoothstep(320.0, 1600.0, vAnchorDist);
-            vec3 forestTarget = vec3(0.052, 0.092, 0.060);
+            float distBlend = smoothstep(1400.0, 4200.0, vAnchorDist);
+            float cLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+            vec3 forestTarget = vec3(0.088, 0.148, 0.058);
             ${
               !isTrunk
                 ? `float snowTintW = (uSnowEnabled > 0.5) ? clamp(vSnowFrost, 0.0, 1.0) * 0.52 : 0.0;
-                   forestTarget = mix(forestTarget, vec3(0.105, 0.140, 0.165), snowTintW);`
+                   forestTarget = mix(forestTarget, vec3(0.125, 0.155, 0.180), snowTintW);`
                 : ''
             }
             forestTarget *= mix(1.0, 0.025, clamp(uNightFactor, 0.0, 1.0));
-            float cLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 compressed = mix(gl_FragColor.rgb, vec3(cLuma), distBlend * 0.36);
-            gl_FragColor.rgb = mix(compressed, forestTarget, distBlend * 0.44);
+            float ftLuma = max(dot(forestTarget, vec3(0.299, 0.587, 0.114)), 0.01);
+            vec3 litForestTarget = forestTarget * clamp(cLuma / ftLuma, 0.0, 1.65);
+            vec3 compressed = mix(gl_FragColor.rgb, vec3(cLuma), distBlend * 0.14);
+            gl_FragColor.rgb = mix(compressed, litForestTarget, distBlend * 0.18);
             #ifdef FOG_EXP2
               float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
             #else

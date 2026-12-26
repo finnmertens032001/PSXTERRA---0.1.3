@@ -265,4 +265,28 @@ describe('distant forest shader & texture pipeline wiring', () => {
     expect(terrain).not.toContain('vec3(0.35, 0.41, 0.47)');
     expect(terrain).not.toContain('vec3(0.36, 0.42, 0.48)');
   });
+
+  it('keeps midground trees naturally lit and pushes clear-weather atmospheric fog out past near hills', () => {
+    const baked = readSrc('src/world/bakedTreeRenderer.ts');
+    const outer = readSrc('src/terrain/outerLandscapeRenderer.ts');
+    const terrain = readSrc('src/terrain/biomeTerrainShader.ts');
+    const main = readSrc('src/main.ts');
+
+    for (const src of [baked, outer]) {
+      expect(src).not.toContain('smoothstep(320.0, 1600.0, vAnchorDist)');
+      expect(src).not.toContain('vec3(0.052, 0.092, 0.060)');
+      expect(src).toContain('smoothstep(1400.0, 4200.0, vAnchorDist)');
+      expect(src).toContain('litForestTarget');
+      expect(src).toContain('forestTarget *= mix(1.0, 0.025, clamp(uNightFactor, 0.0, 1.0))');
+    }
+
+    expect(terrain).not.toContain('vec3(0.030, 0.068, 0.028)');
+    expect(terrain).not.toContain('vec3(0.032, 0.062, 0.028)');
+    expect(outer).not.toContain('vec3(0.030, 0.068, 0.028)');
+
+    expect(main).toContain('atmo.fogHex');
+    expect(main).toContain('fog.near = baseFogNear * 1.75');
+    expect(main).not.toContain('fog.copy(_cloudHorizonColor)');
+    expect(main).not.toContain('fog.color.copy(_cloudHorizonColor)');
+  });
 });

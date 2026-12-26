@@ -1443,6 +1443,7 @@ function afterDraw(cb: () => void): void {
 }
 
 const _forestFogTint = new THREE.Color(0x283623);
+const _twilightHazeColor = new THREE.Color(0x9a989e);
 const _gladeFogColor = new THREE.Color(0xf5d694);
 const _gladeHemiSky = new THREE.Color(0xbfd9ff);
 const _gladeHemiGround = new THREE.Color(0x9ea846);
@@ -1648,6 +1649,7 @@ function renderWorldFrame(dtSim: number): void {
   const cloudLight = world.sky.getCloudLighting();
   const atmo = wf.skyAtmosphere;
   const effHorizonHex = lerpHex(lerpHex(pal.horizon, nightLight.skyHorizonHex, nf), atmo.horizonHex, atmo.twilightWeight);
+  const effFogHex = lerpHex(lerpHex(pal.fog, nightLight.fogHex, nf), atmo.fogHex, Math.max(0.65, atmo.twilightWeight));
   _cloudHorizonColor.setHex(effHorizonHex);
   heightfieldWorld.setWaterLighting(effHorizonHex, nf, rainPrecip, wState.windSpeed);
   sharedUniforms.uWetness.value = wState.wetness;
@@ -1668,11 +1670,17 @@ function renderWorldFrame(dtSim: number): void {
     ? clamp((wf.forestCover - 0.30) / 0.60, 0, 1) * canopyHeightFade
     : 0;
 
-  fog.color.copy(_cloudHorizonColor).lerp(_forestFogTint, canopyDim * 0.30 * (1 - nf * 0.92));
+  // Use the softer atmospheric fog palette rather than the blazing horizon glow so distant
+  // green hills recede into natural mist instead of dense saturated sunset orange.
+  fog.color
+    .setHex(effFogHex)
+    .lerp(_cloudHorizonColor, 0.18 * (1 - atmo.twilightWeight * 0.85))
+    .lerp(_twilightHazeColor, atmo.twilightWeight * 0.28 * (1 - nf * 0.7))
+    .lerp(_forestFogTint, canopyDim * 0.14 * (1 - nf * 0.92));
   const baseFogNear = CONFIG.FOG_START_M / fogScale;
   const baseFogFar = CONFIG.FOG_END_M / fogScale;
-  fog.near = baseFogNear * (1 - canopyDim * 0.44);
-  fog.far = baseFogFar * (1 - canopyDim * 0.32);
+  fog.near = baseFogNear * 1.75 * (1 - canopyDim * 0.18);
+  fog.far = baseFogFar * 1.08 * (1 - canopyDim * 0.12);
 
   // Weather atmospheric haze: cool slate for rain/storm, icy pale blue-grey for snow, moody indigo for dry distant thunder
   if (stormAmt > 0.01 || snowPrecip > 0.01 || fogBoost > 0.01) {

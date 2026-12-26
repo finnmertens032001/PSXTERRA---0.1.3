@@ -711,14 +711,16 @@ function makeOuterBillboardMaterial(
       .replace(
         '#include <fog_fragment>',
         `#ifdef USE_FOG
-          float distBlend = smoothstep(320.0, 1600.0, vAnchorDist);
-          vec3 forestTarget = vec3(0.052, 0.092, 0.060);
-          float snowTintW = (uSnowEnabled > 0.5) ? clamp(vSnowFrost, 0.0, 1.0) * 0.52 : 0.0;
-          forestTarget = mix(forestTarget, vec3(0.105, 0.140, 0.165), snowTintW);
-          forestTarget *= mix(1.0, 0.025, clamp(uNightFactor, 0.0, 1.0));
+          float distBlend = smoothstep(1400.0, 4200.0, vAnchorDist);
           float cLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-          vec3 compressed = mix(gl_FragColor.rgb, vec3(cLuma), distBlend * 0.36);
-          gl_FragColor.rgb = mix(compressed, forestTarget, distBlend * 0.44);
+          vec3 forestTarget = vec3(0.088, 0.148, 0.058);
+          float snowTintW = (uSnowEnabled > 0.5) ? clamp(vSnowFrost, 0.0, 1.0) * 0.52 : 0.0;
+          forestTarget = mix(forestTarget, vec3(0.125, 0.155, 0.180), snowTintW);
+          forestTarget *= mix(1.0, 0.025, clamp(uNightFactor, 0.0, 1.0));
+          float ftLuma = max(dot(forestTarget, vec3(0.299, 0.587, 0.114)), 0.01);
+          vec3 litForestTarget = forestTarget * clamp(cLuma / ftLuma, 0.0, 1.65);
+          vec3 compressed = mix(gl_FragColor.rgb, vec3(cLuma), distBlend * 0.14);
+          gl_FragColor.rgb = mix(compressed, litForestTarget, distBlend * 0.18);
           #ifdef FOG_EXP2
             float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
           #else
@@ -1148,17 +1150,17 @@ export class OuterLandscapeRenderer {
           float forestMask = texSample.a;
           float outerDist = length(vOuterWorldPos.xz - uCameraPos.xz);
           float hiFreqKeep = 1.0 - smoothstep(250.0, 650.0, outerDist);
-          float farCanopyMix = smoothstep(320.0, 950.0, outerDist);
+          float farCanopyMix = smoothstep(900.0, 2600.0, outerDist);
           // Smooth woodland macro break-up without distant high-frequency speckle noise
           float bumpA = sin(vOuterWorldPos.x * 0.020 + cos(vOuterWorldPos.z * 0.017)) * cos(vOuterWorldPos.z * 0.021);
           float bumpB = sin(vOuterWorldPos.x * 0.068 - vOuterWorldPos.z * 0.059) * hiFreqKeep;
           float macroShade = 0.90 + 0.09 * bumpA + 0.04 * bumpB;
           vec3 baseCol = texSample.rgb * macroShade;
           float canopyBump = smoothstep(-0.25, 0.72, bumpA * 0.72 + bumpB * 0.28);
-          baseCol *= mix(1.0, 0.78 + canopyBump * 0.24, forestMask * 0.65);
+          baseCol *= mix(1.0, 0.80 + canopyBump * 0.24, forestMask * 0.58);
           float outerSnowMask = smoothstep(0.01, 0.08, texSample.b - texSample.g) * uSnowEnabled;
-          vec3 canopyTone = mix(vec3(0.030, 0.068, 0.028), vec3(0.085, 0.118, 0.135), outerSnowMask * 0.55);
-          baseCol = mix(baseCol, canopyTone * (0.86 + 0.24 * canopyBump), forestMask * farCanopyMix * 0.36);
+          vec3 canopyTone = mix(vec3(0.082, 0.155, 0.052), vec3(0.140, 0.180, 0.200), outerSnowMask * 0.55);
+          baseCol = mix(baseCol, canopyTone * (0.86 + 0.24 * canopyBump), forestMask * farCanopyMix * 0.24);
           diffuseColor.rgb *= baseCol;`,
         );
     };

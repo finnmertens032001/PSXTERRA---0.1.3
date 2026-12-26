@@ -356,14 +356,14 @@ export function createBiomeTerrainMaterial(
               vec3 canopy = texture2D(uForestCanopyTex, vBiomeWorldPos.xz * 0.018).rgb;
               float relief = clamp(0.84 + wNorm.x * 0.16 - wNorm.z * 0.22, 0.66, 1.16);
               float altConifer = smoothstep(0.32, 0.65, elevM / max(uTreeLineM, 100.0));
-              vec3 tint = mix(vec3(0.98, 1.10, 0.86), vec3(0.70, 0.88, 0.74), altConifer);
-              floorC = mix(floorC, canopy * tint * relief, farB * 0.86);
+              vec3 tint = mix(vec3(0.98, 1.10, 0.86), vec3(0.78, 0.94, 0.76), altConifer);
+              floorC = mix(floorC, canopy * tint * relief, farB * 0.78);
             }
-            float softCanopy = smoothstep(540.0, 1400.0, camDist);
+            float softCanopy = smoothstep(900.0, 2600.0, camDist);
             if (softCanopy > 0.01) {
-              vec3 canopyTone = mix(vec3(0.030, 0.068, 0.028), vec3(0.022, 0.056, 0.030), smoothstep(0.32, 0.65, elevM / max(uTreeLineM, 100.0)));
+              vec3 canopyTone = mix(vec3(0.082, 0.155, 0.052), vec3(0.060, 0.128, 0.058), smoothstep(0.32, 0.65, elevM / max(uTreeLineM, 100.0)));
               float cRelief = clamp(0.86 + wNorm.x * 0.12 - wNorm.z * 0.14, 0.72, 1.14);
-              floorC = mix(floorC, canopyTone * cRelief, softCanopy * 0.42);
+              floorC = mix(floorC, canopyTone * cRelief, softCanopy * 0.24);
             }
             return floorC;
           }
@@ -1331,16 +1331,16 @@ export function createBiomeTerrainMaterial(
 
         // Blend distant ecology forest zones into rich canopy tone matching far clump impostors
         if (uHasEcoMap > 0.5) {
-          float ecoFarCanopy = smoothstep(520.0, 1400.0, camDist);
+          float ecoFarCanopy = smoothstep(900.0, 2600.0, camDist);
           float desertFarSuppress = 1.0 - smoothstep(0.15, 0.68, warmDesert);
           if (ecoFarCanopy > 0.01 && desertFarSuppress > 0.02 && cliffMask < 0.95 && bankFactor < 0.85) {
             float ecoWFar = texture2D(uEcoMap, worldUv).a;
             vec3 savCanopyFar = mix(vec3(0.34, 0.24, 0.10), vec3(0.24, 0.20, 0.08), clamp(uSavannaWetness, 0.0, 1.0));
-            vec3 baseCanopyTone = mix(vec3(0.032, 0.062, 0.028), savCanopyFar, warmSavanna * 0.88);
+            vec3 baseCanopyTone = mix(vec3(0.082, 0.152, 0.052), savCanopyFar, warmSavanna * 0.88);
             baseCanopyTone = mix(baseCanopyTone, vec3(0.24, 0.30, 0.14), warmPalm * 0.85);
-            vec3 forestFarTone = mix(baseCanopyTone, vec3(0.095, 0.125, 0.145), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
+            vec3 forestFarTone = mix(baseCanopyTone, vec3(0.135, 0.175, 0.195), clamp(uSnowEnabled * snowMask * 0.55, 0.0, 1.0));
             float maskFar = ecoWFar * ecoFarCanopy * desertFarSuppress * (1.0 - cliffMask) * (1.0 - bankFactor) * (1.0 - snowDeep * 0.65);
-            col = mix(col, forestFarTone, maskFar * 0.38);
+            col = mix(col, forestFarTone, maskFar * 0.24);
           }
         }
 
