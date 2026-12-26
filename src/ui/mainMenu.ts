@@ -58,14 +58,14 @@ export class MainMenu {
     );
 
     const body = document.createElement('div');
-    body.className = 'aq-scroll flex min-h-0 flex-col items-center gap-4 overflow-y-auto px-5 py-5 sm:gap-6 sm:px-8 sm:py-7';
+    body.className = 'aq-scroll flex min-h-0 flex-col items-center gap-4 overflow-x-hidden overflow-y-auto px-5 py-5 sm:gap-5 sm:px-7 sm:py-6';
 
     // Brand Lockup: Crystal globe emblem + crisp 2001 system title
     const brand = document.createElement('div');
-    brand.className = 'flex flex-col items-center gap-2.5 text-center sm:gap-3';
+    brand.className = 'flex flex-col items-center gap-2.5 text-center';
 
     const socket = document.createElement('div');
-    socket.className = 'aq-emblem-socket h-[52px] w-[52px] sm:h-[64px] sm:w-[64px]';
+    socket.className = 'aq-emblem-socket h-[52px] w-[52px] sm:h-[60px] sm:w-[60px]';
     const emblem = document.createElement('img');
     emblem.src = emblemUrl;
     emblem.alt = 'PSX Terra crystal globe emblem';
@@ -76,14 +76,14 @@ export class MainMenu {
     socket.appendChild(emblem);
 
     const titleWrap = document.createElement('div');
-    titleWrap.className = 'flex flex-col items-center gap-1';
+    titleWrap.className = 'flex flex-col items-center gap-0.5';
 
     const title = document.createElement('h1');
-    title.className = 'aq-ink-strong text-[19px] font-bold tracking-[0.02em] sm:text-[22px]';
+    title.className = 'aq-ink-strong text-[18px] font-bold tracking-[0.02em] sm:text-[21px]';
     title.textContent = 'Real Terrain Walker';
 
     const subtitle = document.createElement('div');
-    subtitle.className = 'aq-ink-muted text-[11px] font-medium tracking-[0.06em]';
+    subtitle.className = 'aq-ink-muted text-[11px] font-medium tracking-[0.05em]';
     subtitle.textContent = '1:1 Terrain Explorer · PSX Edition';
 
     titleWrap.append(title, subtitle);
@@ -92,7 +92,7 @@ export class MainMenu {
 
     // Primary & secondary Aqua controls
     const nav = document.createElement('div');
-    nav.className = 'flex w-full flex-col gap-2.5';
+    nav.className = 'flex w-full flex-col gap-2';
 
     const newMapBtn = createAqButton('New Map', {
       variant: 'aqua',
@@ -122,7 +122,7 @@ export class MainMenu {
 
     // Subtle recessed footer note
     const note = document.createElement('div');
-    note.className = 'aq-well aq-ink-muted w-full px-3.5 py-2 text-center text-[11px] leading-snug';
+    note.className = 'aq-well aq-ink-muted w-full px-3 py-2 text-center text-[10px] leading-snug';
     note.textContent = 'Generate and explore real-world terrain up to 15×15 km with offline saves.';
     body.appendChild(note);
 

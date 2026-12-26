@@ -91,7 +91,7 @@ export class PauseMenu {
     );
 
     const body = document.createElement('div');
-    body.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 sm:gap-4 sm:px-6 sm:py-5';
+    body.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto px-4 py-4 sm:gap-4 sm:px-6 sm:py-5';
 
     // Subtitle readout
     this.subtitleEl = document.createElement('div');

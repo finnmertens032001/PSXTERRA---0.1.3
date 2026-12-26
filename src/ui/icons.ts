@@ -32,7 +32,11 @@ export type AqIconName =
   | 'search'
   | 'fit'
   | 'layers'
-  | 'arrowLeft';
+  | 'arrowLeft'
+  | 'chevronDown'
+  | 'more'
+  | 'info'
+  | 'help';
 
 const ICON_PATHS: Record<AqIconName, string> = {
   globe:
@@ -91,6 +95,14 @@ const ICON_PATHS: Record<AqIconName, string> = {
     '<polygon points="8,2.2 14,5.4 8,8.6 2,5.4" fill="currentColor" fill-opacity="0.2"/><path d="M2 8.2l6 3.2 6-3.2M2 10.9L8 14l6-3.1"/>',
   arrowLeft:
     '<path d="M10.5 3L5.5 8l5 5"/>',
+  chevronDown:
+    '<path d="M4.2 6.2L8 10l3.8-3.8"/>',
+  more:
+    '<circle cx="3.5" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor" stroke="none"/>',
+  info:
+    '<circle cx="8" cy="8" r="6"/><path d="M8 7.3v3.6"/><circle cx="8" cy="4.9" r="0.8" fill="currentColor" stroke="none"/>',
+  help:
+    '<circle cx="8" cy="8" r="6"/><path d="M6.2 6.1a1.9 1.9 0 013.6.7c0 1.2-1.8 1.5-1.8 2.8"/><circle cx="8" cy="11.6" r="0.8" fill="currentColor" stroke="none"/>',
 };
 
 export function createAqIcon(name: AqIconName, size = 14, extraClass = ''): SVGSVGElement {

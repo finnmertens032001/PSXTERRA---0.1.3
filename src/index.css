@@ -692,7 +692,11 @@
 .aq-slider:focus-visible,
 .aq-tab:focus-visible,
 .aq-checkbox:focus-visible,
-.aq-win-close:focus-visible {
+.aq-win-close:focus-visible,
+.aq-acc-trigger:focus-visible,
+.aq-menu-item:focus-visible,
+.aq-info-btn:focus-visible,
+.aq-help-chip:focus-visible {
   outline: 2px solid var(--aq-focus-ring);
   outline-offset: 1px;
   box-shadow: 0 0 0 3px var(--aq-focus-halo);
@@ -1458,6 +1462,7 @@
 
 /* Slim Glass Scrollbars */
 .aq-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
+.aq-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .aq-scroll::-webkit-scrollbar-track { background: var(--aq-scroll-track); border-radius: 999px; }
 .aq-scroll::-webkit-scrollbar-thumb {
   border-radius: 999px;
@@ -1481,8 +1486,251 @@
   animation: aq-pop-in 180ms var(--aq-ease) both;
 }
 
+/* ============================================================================
+ * Reusable Popover, Dropdown Menu, Info/Help Buttons & Accordion
+ * Strictly built from --aq-* tokens so Aero, Technozen & Dark stay cohesive.
+ * ============================================================================ */
+.aq-popover {
+  border-radius: var(--aq-radius-panel);
+  border: 1px solid var(--aq-glass-edge);
+  color: var(--aq-ink);
+  animation: aq-pop-in 120ms var(--aq-ease) both;
+}
+
+.aq-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--aq-ink);
+  font-family: var(--aq-font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--aq-dur) var(--aq-ease), border-color var(--aq-dur) var(--aq-ease), color var(--aq-dur) var(--aq-ease);
+}
+
+.aq-menu-item:hover:not(:disabled),
+.aq-menu-item:focus-visible:not(:disabled) {
+  background: var(--aq-card-hover-bg);
+  border-color: var(--aq-card-border);
+  color: var(--aq-ink-strong);
+}
+
+.aq-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aq-menu-item-active {
+  background: var(--aq-active-bg);
+  border-color: var(--aq-active-border);
+  color: var(--aq-active-ink);
+  text-shadow: var(--aq-primary-shadow-txt);
+}
+
+.aq-menu-item-active:hover:not(:disabled),
+.aq-menu-item-active:focus-visible:not(:disabled) {
+  background: var(--aq-active-bg);
+  border-color: var(--aq-active-border);
+  color: var(--aq-active-ink);
+  filter: brightness(1.06);
+}
+
+.aq-menu-item-danger {
+  color: var(--aq-ink-err);
+}
+
+.aq-menu-item-danger:hover:not(:disabled),
+.aq-menu-item-danger:focus-visible:not(:disabled) {
+  background: var(--aq-badge-warn-bg);
+  border-color: var(--aq-badge-warn-border);
+  color: var(--aq-ink-err);
+}
+
+.aq-menu-item-danger-solid {
+  background: var(--aq-badge-warn-bg);
+  border-color: var(--aq-badge-warn-border);
+  color: var(--aq-ink-err);
+  box-shadow: inset 0 1px 0 var(--aq-glass-inner-rim);
+  filter: saturate(1.3);
+}
+
+.aq-menu-item-danger-solid:hover:not(:disabled),
+.aq-menu-item-danger-solid:focus-visible:not(:disabled) {
+  filter: saturate(1.45) brightness(1.06);
+}
+
+.aq-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--aq-sec-outline);
+  background: var(--aq-sec-bg);
+  color: var(--aq-ink-label);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--aq-dur) var(--aq-ease), border-color var(--aq-dur) var(--aq-ease), color var(--aq-dur) var(--aq-ease);
+}
+
+.aq-info-btn:hover,
+.aq-info-btn[aria-expanded="true"] {
+  background: var(--aq-sec-hover-bg);
+  border-color: var(--aq-focus-ring);
+  color: var(--aq-ink-accent);
+}
+
+.aq-help-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--aq-hud-border);
+  background: var(--aq-hud-bg);
+  color: var(--aq-hud-ink);
+  cursor: pointer;
+  box-shadow: 0 3px 10px var(--aq-divider-shadow), inset 0 1px 0 var(--aq-glass-inner-rim);
+  transition: filter var(--aq-dur) var(--aq-ease), border-color var(--aq-dur) var(--aq-ease);
+}
+
+.aq-help-chip:hover,
+.aq-help-chip[aria-expanded="true"] {
+  border-color: var(--aq-focus-ring);
+  filter: brightness(1.14);
+}
+
+@supports (backdrop-filter: blur(8px)) {
+  .aq-help-chip {
+    backdrop-filter: blur(8px) saturate(135%);
+    -webkit-backdrop-filter: blur(8px) saturate(135%);
+  }
+}
+
+.aq-acc-item {
+  border-radius: var(--aq-radius-panel);
+  border: 1px solid var(--aq-card-edge);
+  background: var(--aq-pane-tint-bg);
+  box-shadow: inset 0 1px 0 var(--aq-card-border);
+  overflow: hidden;
+  transition: border-color var(--aq-dur) var(--aq-ease), background var(--aq-dur) var(--aq-ease);
+}
+
+.aq-acc-open {
+  border-color: var(--aq-glass-edge);
+  background: var(--aq-card-bg);
+}
+
+.aq-acc-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--aq-pane-tint-bg);
+}
+
+.aq-acc-open > .aq-acc-header {
+  border-bottom: 1px solid var(--aq-divider);
+}
+
+.aq-acc-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--aq-ink);
+  cursor: pointer;
+  text-align: left;
+  border-radius: 4px;
+}
+
+.aq-acc-summary {
+  color: var(--aq-ink-muted);
+  max-width: 100%;
+}
+
+.aq-acc-open .aq-acc-summary {
+  color: var(--aq-ink-accent);
+}
+
+.aq-acc-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.aq-acc-body {
+  padding: 7px 8px;
+}
+
+.aq-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+  border-bottom: 1px solid var(--aq-divider);
+  margin-top: 4px;
+}
+
+.aq-group-heading:first-child {
+  margin-top: 0;
+}
+
+.aq-inspector-float {
+  border-radius: var(--aq-radius-panel);
+  border: 1px solid var(--aq-glass-edge);
+  box-shadow: var(--aq-shadow-window);
+}
+
+.aq-sub-disclosure {
+  border-radius: var(--aq-radius-control);
+  border: 1px solid var(--aq-card-edge);
+  background: var(--aq-pane-tint-bg);
+}
+
+.aq-sub-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.aq-sub-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.aq-sub-disclosure[open] > summary {
+  border-bottom: 1px solid var(--aq-divider);
+}
+
+.aq-sub-disclosure[open] .aq-sub-chevron {
+  transform: rotate(180deg);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .aq-enter { animation: none; }
+  .aq-enter,
+  .aq-popover { animation: none; }
   .aq-btn,
   .aq-tab,
   .aq-win-close,
@@ -1490,6 +1738,11 @@
   .aq-card,
   .aq-card-rare,
   .aq-backdrop-img,
+  .aq-menu-item,
+  .aq-info-btn,
+  .aq-help-chip,
+  .aq-acc-item,
+  .aq-acc-chevron,
   .aq-slider::-webkit-slider-thumb,
   .aq-slider::-moz-range-thumb,
   .aq-progress-bar {

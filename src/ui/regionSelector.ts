@@ -26,6 +26,7 @@ import { formatAltitude } from '../globe/unifiedEarthMath';
 import { UnifiedGlobeRenderer, type UnifiedCameraState } from '../globe/unifiedGlobeRenderer';
 import { createAqBadge, createAqButton, setAqButtonVariant } from './aquaKit';
 import { createAqIcon } from './icons';
+import { createAqInfoTooltip, type AqInfoTooltipHandle } from './infoTooltip';
 
 export interface RegionSelectorCallbacks {
   onNext: (selection: RegionSelection) => void;
@@ -103,6 +104,7 @@ export class RegionSelectorScreen {
   private readonly size7Btn: HTMLButtonElement;
   private readonly size15Btn: HTMLButtonElement;
   private readonly nextBtn: HTMLButtonElement;
+  private readonly helpTip: AqInfoTooltipHandle;
 
   private readonly _onKeyDown: (e: KeyboardEvent) => void;
 
@@ -126,7 +128,7 @@ export class RegionSelectorScreen {
     this.tiles = new GlobeTileProvider({ psxStyleStrength: 0.35, useIdb: true });
 
     this.el = document.createElement('div');
-    this.el.className = 'hidden fixed inset-0 z-30 flex h-[100dvh] w-full flex-col overflow-hidden bg-[#051322] select-none';
+    this.el.className = 'hidden fixed inset-0 z-30 flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--aq-viewport-bg)] select-none';
     this.el.setAttribute('aria-label', 'Earth Region Selector');
 
     // Full-bleed 3D canvas host (single unified WebGL context)
@@ -140,16 +142,16 @@ export class RegionSelectorScreen {
     this.northLabel.className = 'hidden aq-hud-chip pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-bold tracking-wider';
     this.el.appendChild(this.northLabel);
 
-    // Top translucent Aqua glass instrumentation bar (single unified mode — no switcher)
+    // Top translucent Aqua glass instrumentation bar (one row: Menu, title, search)
     const topWrap = document.createElement('div');
-    topWrap.className = 'pointer-events-none relative z-20 flex flex-col items-stretch gap-2 p-2.5 sm:p-3';
+    topWrap.className = 'pointer-events-none relative z-20 flex flex-col items-stretch gap-1.5 p-2 sm:p-2.5';
 
     const topBar = document.createElement('div');
-    topBar.className = 'aq-bar pointer-events-auto flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 sm:flex-nowrap sm:px-3';
+    topBar.className = 'aq-bar pointer-events-auto flex flex-nowrap items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5';
 
     // Left: Back + title
     const leftGroup = document.createElement('div');
-    leftGroup.className = 'flex items-center gap-2 shrink-0';
+    leftGroup.className = 'flex shrink-0 items-center gap-2';
 
     const backBtn = createAqButton('Menu', {
       variant: 'silver',
@@ -163,15 +165,15 @@ export class RegionSelectorScreen {
     titleWrap.className = 'hidden items-center gap-1.5 sm:flex';
     titleWrap.appendChild(createAqIcon('globe', 14, 'aq-ink-accent'));
     const titleEl = document.createElement('span');
-    titleEl.className = 'aq-ink-strong text-[12px] font-semibold tracking-tight';
+    titleEl.className = 'aq-ink-strong whitespace-nowrap text-[12px] font-bold tracking-[0.02em]';
     titleEl.textContent = 'Region Selector';
     titleWrap.appendChild(titleEl);
 
     leftGroup.append(backBtn, titleWrap);
 
-    // Center: Explicit place / coordinate search
+    // Right/fill: Explicit place / coordinate search
     const searchForm = document.createElement('form');
-    searchForm.className = 'flex min-w-[200px] flex-1 items-center gap-1.5 sm:max-w-[440px]';
+    searchForm.className = 'flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:max-w-[460px]';
     searchForm.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.handleSearch();
@@ -181,7 +183,7 @@ export class RegionSelectorScreen {
     this.searchInput.type = 'text';
     this.searchInput.autocomplete = 'off';
     this.searchInput.placeholder = 'Search place (e.g. Lake Garda) or paste lat, lon…';
-    this.searchInput.className = 'aq-input min-w-0 flex-1 px-2.5 py-1.5 text-[11px]';
+    this.searchInput.className = 'aq-input min-w-0 flex-1 px-2.5 py-1 text-[11px]';
     this.searchInput.setAttribute('aria-label', 'Search geographical location or coordinates');
     this.searchInput.addEventListener('input', () => this.handleSearchInput());
     this.searchInput.addEventListener('focus', () => {
@@ -194,38 +196,20 @@ export class RegionSelectorScreen {
       variant: 'aqua',
       size: 'sm',
       icon: 'search',
+      extraClass: 'shrink-0',
     });
     this.searchBtn.type = 'submit';
     searchForm.append(this.searchInput, this.searchBtn);
 
-    // Right: Camera angle shortcuts (work directly on the single globe, no mode switch)
-    const rightGroup = document.createElement('div');
-    rightGroup.className = 'flex items-center gap-1.5 shrink-0';
-    const overheadBtn = createAqButton('Overhead', {
-      variant: 'silver',
-      size: 'xs',
-      icon: 'fit',
-      title: 'Frame selected area straight down (North up)',
-      onClick: () => this.globe?.resetOverhead(),
-    });
-    const tiltBtn = createAqButton('3D Tilt', {
-      variant: 'silver',
-      size: 'xs',
-      icon: 'compass',
-      title: 'Zoom & tilt onto the selected mountains and lakes',
-      onClick: () => this.globe?.resetTilt3D(),
-    });
-    rightGroup.append(overheadBtn, tiltBtn);
-
-    topBar.append(leftGroup, searchForm, rightGroup);
+    topBar.append(leftGroup, searchForm);
     topWrap.appendChild(topBar);
 
     // Search results / inline error dropdown
     const dropdownAnchor = document.createElement('div');
-    dropdownAnchor.className = 'flex justify-center';
+    dropdownAnchor.className = 'flex justify-end';
 
     this.resultsWrap = document.createElement('div');
-    this.resultsWrap.className = 'hidden aq-window-compact pointer-events-auto flex w-full max-w-[480px] flex-col overflow-hidden';
+    this.resultsWrap.className = 'hidden aq-window-compact pointer-events-auto flex w-full max-w-[460px] flex-col overflow-hidden';
 
     const resHeader = document.createElement('div');
     resHeader.className = 'flex items-center justify-between border-b border-[var(--aq-divider)] px-2.5 py-1.5';
@@ -241,7 +225,7 @@ export class RegionSelectorScreen {
     resHeader.append(resTitle, closeResBtn);
 
     this.resultsList = document.createElement('div');
-    this.resultsList.className = 'aq-scroll flex max-h-[220px] flex-col gap-1 overflow-y-auto p-1.5';
+    this.resultsList.className = 'aq-scroll flex max-h-[220px] flex-col gap-1 overflow-x-hidden overflow-y-auto p-1.5';
 
     this.searchErrorEl = document.createElement('div');
     this.searchErrorEl.className = 'hidden px-2.5 py-2 text-[11px] aq-ink-muted';
@@ -250,9 +234,9 @@ export class RegionSelectorScreen {
     dropdownAnchor.appendChild(this.resultsWrap);
     topWrap.appendChild(dropdownAnchor);
 
-    // Mid-viewport subtle floating status / altitude / attribution / hint chips
+    // Mid-viewport floating status, altitude, camera shortcuts, attribution & '?' help button
     const midLayer = document.createElement('div');
-    midLayer.className = 'pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col justify-between px-2.5 pb-1.5 sm:px-3';
+    midLayer.className = 'pointer-events-none relative z-10 flex min-h-0 flex-1 flex-col justify-between px-2 pb-1 sm:px-2.5';
 
     const midTop = document.createElement('div');
     midTop.className = 'flex items-start justify-between gap-2';
@@ -260,41 +244,77 @@ export class RegionSelectorScreen {
     this.statusChip = document.createElement('div');
     this.statusChip.className = 'aq-hud-chip hidden px-2.5 py-1 text-[10px] font-medium';
 
+    const rightRail = document.createElement('div');
+    rightRail.className = 'flex flex-col items-end gap-1.5';
+
     this.altChip = document.createElement('div');
     this.altChip.className = 'aq-hud-chip aq-readout px-2 py-0.5 text-[10px] font-medium';
     this.altChip.textContent = `Alt ${formatAltitude(this.camState.altitudeM)}`;
 
-    midTop.append(this.statusChip, this.altChip);
+    // Floating camera angle button group at edge of globe
+    const camGroup = document.createElement('div');
+    camGroup.className = 'aq-bar pointer-events-auto flex flex-col gap-1 p-1';
+    const overheadBtn = createAqButton('Overhead', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'fit',
+      extraClass: 'w-full justify-start',
+      title: 'Frame selected area straight down (North up)',
+      onClick: () => this.globe?.resetOverhead(),
+    });
+    const tiltBtn = createAqButton('3D Tilt', {
+      variant: 'silver',
+      size: 'xs',
+      icon: 'compass',
+      extraClass: 'w-full justify-start',
+      title: 'Zoom & tilt onto the selected mountains and lakes',
+      onClick: () => this.globe?.resetTilt3D(),
+    });
+    camGroup.append(overheadBtn, tiltBtn);
+
+    rightRail.append(this.altChip, camGroup);
+    midTop.append(this.statusChip, rightRail);
 
     const midBottom = document.createElement('div');
-    midBottom.className = 'flex flex-wrap items-end justify-between gap-2';
+    midBottom.className = 'flex items-end justify-between gap-2';
 
     const attribEl = document.createElement('div');
-    attribEl.className = 'aq-hud-chip px-2 py-0.5 text-[9px] leading-tight opacity-85';
+    attribEl.className = 'aq-hud-chip max-w-[calc(100%-36px)] truncate px-2 py-0.5 text-[9px] leading-tight opacity-90';
     attribEl.textContent = `Elevation: AWS Terrarium DEM · ${WATER_ATTRIBUTION}`;
 
-    const hintChip = document.createElement('div');
-    hintChip.className = 'aq-hud-chip hidden px-2 py-0.5 text-[10px] sm:block';
-    hintChip.textContent = 'Drag move · Scroll zoom (planet to pond) · Right/Shift-drag tilt · Click pin';
+    this.helpTip = createAqInfoTooltip({
+      kind: 'help',
+      overlayChip: true,
+      placement: 'top-end',
+      title: 'Globe Controls',
+      ariaLabel: 'Show globe controls',
+      extraClass: 'pointer-events-auto shrink-0',
+      lines: [
+        ['Drag', 'Move globe'],
+        ['Scroll', 'Zoom (planet to pond)'],
+        ['Right / Shift-drag', 'Tilt & orbit'],
+        ['Click', 'Place selection pin'],
+      ],
+    });
 
-    midBottom.append(attribEl, hintChip);
+    midBottom.append(attribEl, this.helpTip.button);
     midLayer.append(midTop, midBottom);
 
-    // Bottom translucent Aqua dock (selection summary + 7×7 | 15×15 + Next)
+    // Bottom translucent Aqua dock (selection summary left + 7×7 | 15×15 & Next right)
     const bottomWrap = document.createElement('div');
-    bottomWrap.className = 'pointer-events-none relative z-20 p-2.5 pt-1 sm:p-3 sm:pt-1.5';
+    bottomWrap.className = 'pointer-events-none relative z-20 p-2 pt-1 sm:p-2.5 sm:pt-1.5';
 
     const dock = document.createElement('div');
-    dock.className = 'aq-bar pointer-events-auto flex flex-wrap items-center justify-between gap-3 px-3 py-2.5';
+    dock.className = 'aq-bar pointer-events-auto flex flex-wrap items-center justify-between gap-2.5 px-3 py-2';
 
     // Selected location readout
     const selInfo = document.createElement('div');
     selInfo.className = 'flex min-w-[180px] flex-1 flex-col gap-0.5';
 
     const nameRow = document.createElement('div');
-    nameRow.className = 'flex items-center gap-2 min-w-0';
+    nameRow.className = 'flex min-w-0 items-center gap-2';
     this.selNameEl = document.createElement('span');
-    this.selNameEl.className = 'aq-ink-strong truncate text-[12px] font-semibold';
+    this.selNameEl.className = 'aq-ink-strong truncate text-[12px] font-bold';
     this.highLatBadge = createAqBadge('High latitude', 'warn');
     this.highLatBadge.classList.add('hidden');
     this.highLatBadge.title = 'Extreme latitudes show stronger Web Mercator distortion.';
@@ -309,15 +329,13 @@ export class RegionSelectorScreen {
     coordRow.append(this.selCoordEl, this.selElevEl);
     selInfo.append(nameRow, coordRow);
 
-    // Map size segmented control (7×7 and 15×15 km)
-    const sizeGroup = document.createElement('div');
-    sizeGroup.className = 'flex items-center gap-2 shrink-0';
-    const sizeLabel = document.createElement('span');
-    sizeLabel.className = 'aq-ink-muted hidden text-[10px] font-semibold uppercase tracking-wider sm:inline';
-    sizeLabel.textContent = 'Map Size';
+    // Right side: 7×7 / 15×15 switch + Next button
+    const dockActions = document.createElement('div');
+    dockActions.className = 'flex shrink-0 items-center gap-2.5';
 
     const seg = document.createElement('div');
     seg.className = 'aq-seg';
+    seg.setAttribute('aria-label', 'Map Size');
     this.size7Btn = createAqButton('7×7 km', {
       variant: 'active',
       size: 'sm',
@@ -331,7 +349,6 @@ export class RegionSelectorScreen {
       onClick: () => this.setMapSize(15),
     });
     seg.append(this.size7Btn, this.size15Btn);
-    sizeGroup.append(sizeLabel, seg);
 
     // Forward action button
     this.nextBtn = createAqButton('Next', {
@@ -343,7 +360,8 @@ export class RegionSelectorScreen {
       onClick: () => this.handleNext(),
     });
 
-    dock.append(selInfo, sizeGroup, this.nextBtn);
+    dockActions.append(seg, this.nextBtn);
+    dock.append(selInfo, dockActions);
     bottomWrap.appendChild(dock);
 
     this.el.append(topWrap, midLayer, bottomWrap);
@@ -691,6 +709,7 @@ export class RegionSelectorScreen {
     this.searchAbort?.abort();
     this.searchAbort = null;
     this.tiles.cancelAllRequests();
+    this.helpTip.close();
     this.hideResults();
 
     if (this.globe) {
@@ -714,6 +733,7 @@ export class RegionSelectorScreen {
   dispose(): void {
     window.removeEventListener('keydown', this._onKeyDown);
     document.removeEventListener('pointerdown', this._onDocPointerDown);
+    this.helpTip.dispose();
     this.hide();
     this.tiles.dispose();
     this.el.remove();

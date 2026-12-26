@@ -126,7 +126,7 @@ export class BiomeTeleportPanel {
 
     // Biome list
     const list = document.createElement('div');
-    list.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2';
+    list.className = 'aq-scroll flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto p-2';
 
     for (const opt of BIOME_TELEPORT_OPTIONS) {
       const btn = document.createElement('button');

@@ -17,6 +17,8 @@ import {
 import { MAP_DATA_VERSION, type GeneratedMapData, type SavedMapMeta } from '../terrain/mapTypes';
 import type { MapWorkerRequest, MapWorkerResponse } from '../terrain/mapWorker';
 import { createAqButton, createAqTitleBar } from './aquaKit';
+import { createAqDropdown, type AqDropdownHandle } from './dropdown';
+import { createAqIcon } from './icons';
 
 export interface LoadMapPanelCallbacks {
   onLoadMap: (data: GeneratedMapData, meta: SavedMapMeta) => void;
@@ -33,6 +35,7 @@ export class LoadMapPanel {
   private readonly cb: LoadMapPanelCallbacks;
   private readonly zoom: number;
   private confirmDeleteId: string | null = null;
+  private readonly rowMenus: AqDropdownHandle[] = [];
   private busy = false;
   private open = false;
 
@@ -97,7 +100,7 @@ export class LoadMapPanel {
     listWrap.className = 'flex min-h-0 flex-1 flex-col p-2.5 sm:p-4';
     this.listEl = document.createElement('div');
     this.listEl.className =
-      'aq-well aq-scroll flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto p-2.5 sm:p-3';
+      'aq-well aq-scroll flex min-h-[120px] flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto p-2.5 sm:p-3';
     listWrap.appendChild(this.listEl);
     card.appendChild(listWrap);
 
@@ -236,7 +239,13 @@ export class LoadMapPanel {
     }
   }
 
+  private clearRowMenus(): void {
+    for (const m of this.rowMenus) m.dispose();
+    this.rowMenus.length = 0;
+  }
+
   private async refresh(): Promise<void> {
+    this.clearRowMenus();
     this.listEl.innerHTML = '';
     const loading = document.createElement('div');
     loading.className = 'aq-ink-muted py-8 text-center text-[11px] font-medium';
@@ -244,6 +253,7 @@ export class LoadMapPanel {
     this.listEl.appendChild(loading);
 
     const maps = await listSavedMaps();
+    this.clearRowMenus();
     this.listEl.innerHTML = '';
 
     if (maps.length === 0) {
@@ -256,19 +266,25 @@ export class LoadMapPanel {
 
     for (const meta of maps) {
       const row = document.createElement('div');
-      row.className = 'aq-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5';
+      row.className = 'aq-card flex items-center justify-between gap-3 px-3.5 py-2.5';
 
       const info = document.createElement('div');
-      info.className = 'flex min-w-0 flex-col gap-0.5';
+      info.className = 'flex min-w-0 flex-1 flex-col gap-0.5';
       const nameEl = document.createElement('div');
-      nameEl.className = 'aq-ink-strong truncate font-bold';
+      nameEl.className = 'aq-ink-strong truncate text-[12px] font-bold leading-tight';
       const outdated = (meta.version ?? 3) < MAP_DATA_VERSION;
       nameEl.textContent = outdated ? `${meta.name} (v${meta.version ?? 3} → regenerate)` : meta.name;
 
-      const dateStr = new Date(meta.createdAt).toLocaleString();
+      const dateStr = new Date(meta.createdAt).toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
       const subEl = document.createElement('div');
-      subEl.className = 'aq-readout aq-ink-muted text-[10px]';
-      subEl.textContent = `${dateStr} · ${meta.params.mapSizeKm}×${meta.params.mapSizeKm} km · ${meta.params.lat.toFixed(4)}, ${meta.params.lon.toFixed(4)}`;
+      subEl.className = 'aq-readout aq-ink-muted truncate text-[10px]';
+      subEl.textContent = `${meta.params.mapSizeKm}×${meta.params.mapSizeKm} km · ${dateStr} · ${meta.params.lat.toFixed(4)}, ${meta.params.lon.toFixed(4)}`;
       info.append(nameEl, subEl);
 
       const actions = document.createElement('div');
@@ -276,7 +292,7 @@ export class LoadMapPanel {
 
       const loadBtn = createAqButton(outdated ? 'Regenerate & Load' : 'Load', {
         variant: 'aqua',
-        size: 'xs',
+        size: 'sm',
         icon: 'play',
         onClick: () => {
           if (this.busy) return;
@@ -314,51 +330,80 @@ export class LoadMapPanel {
         },
       });
 
-      const exportBtn = createAqButton('Export', {
-        variant: 'silver',
-        size: 'xs',
-        icon: 'export',
-        onClick: () => {
-          if (this.busy) return;
-          void (async () => {
-            this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
-            this.statusEl.textContent = `Exporting "${meta.name}"...`;
-            const loaded = await loadMapFromDb(meta.id);
-            if (!loaded) {
-              this.statusEl.className = 'aq-ink-err text-[11px] font-semibold';
-              this.statusEl.textContent = 'Map data not found.';
-              return;
-            }
-            triggerMapDownload(loaded.meta, loaded.data);
-            this.statusEl.className = 'aq-ink-ok text-[11px] font-semibold';
-            this.statusEl.textContent = `Exported "${meta.name}.psxmap".`;
-          })();
-        },
-      });
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'aq-btn aq-btn-silver aq-btn-sm px-2';
+      moreBtn.setAttribute('aria-label', `More actions for ${meta.name}`);
+      moreBtn.title = 'Export or delete map';
+      moreBtn.appendChild(createAqIcon('more', 14));
 
-      const isConfirming = this.confirmDeleteId === meta.id;
-      const delBtn = createAqButton(isConfirming ? 'Confirm?' : 'Delete', {
-        variant: isConfirming ? 'dangerSolid' : 'danger',
-        size: 'xs',
-        icon: isConfirming ? 'check' : 'trash',
-        onClick: () => {
-          if (this.busy) return;
-          if (this.confirmDeleteId !== meta.id) {
-            this.confirmDeleteId = meta.id;
-            void this.refresh();
-            return;
+      const menu = createAqDropdown({
+        trigger: moreBtn,
+        placement: 'bottom-end',
+        minWidth: 140,
+        ariaLabel: `Actions for ${meta.name}`,
+        onOpenChange: (isOpen) => {
+          if (!isOpen && this.confirmDeleteId === meta.id) {
+            this.confirmDeleteId = null;
           }
-          this.confirmDeleteId = null;
-          void (async () => {
-            await deleteMapFromDb(meta.id);
-            this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
-            this.statusEl.textContent = `Deleted "${meta.name}".`;
-            await this.refresh();
-          })();
+        },
+        items: () => {
+          const isConfirming = this.confirmDeleteId === meta.id;
+          return [
+            {
+              id: 'export',
+              label: 'Export',
+              icon: 'export',
+              onSelect: () => {
+                if (this.busy) return;
+                void (async () => {
+                  this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
+                  this.statusEl.textContent = `Exporting "${meta.name}"...`;
+                  const loaded = await loadMapFromDb(meta.id);
+                  if (!loaded) {
+                    this.statusEl.className = 'aq-ink-err text-[11px] font-semibold';
+                    this.statusEl.textContent = 'Map data not found.';
+                    return;
+                  }
+                  triggerMapDownload(loaded.meta, loaded.data);
+                  this.statusEl.className = 'aq-ink-ok text-[11px] font-semibold';
+                  this.statusEl.textContent = `Exported "${meta.name}.psxmap".`;
+                })();
+              },
+            },
+            {
+              id: 'delete',
+              label: isConfirming ? 'Confirm?' : 'Delete',
+              icon: isConfirming ? 'check' : 'trash',
+              variant: isConfirming ? 'dangerSolid' : 'danger',
+              closeOnSelect: false,
+              onSelect: ({ update, close }) => {
+                if (this.busy) return;
+                if (this.confirmDeleteId !== meta.id) {
+                  this.confirmDeleteId = meta.id;
+                  update({
+                    label: 'Confirm?',
+                    icon: 'check',
+                    variant: 'dangerSolid',
+                  });
+                  return;
+                }
+                this.confirmDeleteId = null;
+                close();
+                void (async () => {
+                  await deleteMapFromDb(meta.id);
+                  this.statusEl.className = 'aq-ink-muted text-[11px] font-medium';
+                  this.statusEl.textContent = `Deleted "${meta.name}".`;
+                  await this.refresh();
+                })();
+              },
+            },
+          ];
         },
       });
+      this.rowMenus.push(menu);
 
-      actions.append(loadBtn, exportBtn, delBtn);
+      actions.append(loadBtn, moreBtn);
       row.append(info, actions);
       this.listEl.appendChild(row);
     }
@@ -377,12 +422,14 @@ export class LoadMapPanel {
   }
 
   hide(): void {
+    this.clearRowMenus();
     this.open = false;
     this.confirmDeleteId = null;
     this.el.classList.add('hidden');
   }
 
   dispose(): void {
+    this.clearRowMenus();
     this.el.remove();
   }
 }
