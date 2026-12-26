@@ -374,6 +374,7 @@ export function paintOrganicBarkTrunk(
   const contrast = opts.contrast ?? 1.0;
   const rTint = opts.ridgeTint ?? [12, 6, -6];
   const baseMoss = opts.baseMoss ?? 0;
+  const phase = hash1D(seed, 311) * Math.PI * 2;
 
   for (let py = yStart; py < yEnd; py += step) {
     const t = Math.max(0, Math.min(1, (py + step * 0.5 - yTop) / hSpan));
@@ -396,11 +397,16 @@ export function paintOrganicBarkTrunk(
       const fiber = tileableNoise2D(uTile * 20, vTile * 4, 20, Math.max(1, Math.round(opts.verticalScale * 4)), seed + 97);
       const grime = (hash2D(Math.floor(px / step), Math.floor(py / step), seed + 131) - 0.5) * 14;
 
-      const groove = Math.abs(Math.sin(uTile * Math.PI * opts.ridgeFreq + warp * 3.0 + ridgeA * 1.1));
-      const deepCrevice = groove < 0.22 ? -24 : 0;
+      // Deterministic phase offset + slight vertical skew prevent mirror-symmetric diamonds/eye blotches on narrow trunks
+      const effectiveFreq = hw < 40 ? Math.min(opts.ridgeFreq, 2.9) : opts.ridgeFreq;
+      const vSkew = Math.sin(vTile * Math.PI * 2 + phase * 0.5) * 0.35;
+      const groove = Math.abs(
+        Math.sin(uTile * Math.PI * effectiveFreq + phase + warp * 3.2 + ridgeA * 1.35 + vSkew),
+      );
+      const deepCrevice = groove < 0.20 ? (hw < 40 ? -16 : -24) : 0;
       const fineBreak = ridgeB < 0.16 ? -10 : 0;
       // Subtle rounded cylinder lighting across trunk width (brighter slightly left-of-center)
-      const cyl = 0.78 + 0.30 * Math.sin(uFrac * Math.PI * 0.92 + 0.12);
+      const cyl = 0.80 + 0.26 * Math.sin(uFrac * Math.PI * 0.90 + 0.14);
       const shade =
         ((groove - 0.46) * 52 +
           (ridgeA - 0.5) * 30 +
@@ -597,7 +603,7 @@ export function downscaleAlphaCut(
   }
   removeDetachedAlphaIslands(dst, outW, outH, keepBottomAnchored);
   ctx.putImageData(out, 0, 0);
-  return makeNearestTexture(canvas, false, true);
+  return makeNearestTexture(canvas, false, true, { keepSize: true });
 }
 
 function buildConiferTexture(): THREE.CanvasTexture {
@@ -1559,45 +1565,56 @@ function buildAutumnBroadleafTexture(): THREE.CanvasTexture {
   }
   removeDetachedAlphaIslands(dst, out, out, false);
   outCtx.putImageData(img, 0, 0);
-  return makeNearestTexture(canvas, false, true);
+  return makeNearestTexture(canvas, false, true, { keepSize: true });
 }
 
 function buildDeadTreeTexture(): THREE.CanvasTexture {
-  const outW = 96;
-  const outH = 192;
+  const outW = TREE_TEX_W; // 128
+  const outH = TREE_TEX_H; // 256
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
-  ctx.strokeStyle = 'rgb(88,80,68)';
-  ctx.lineCap = 'round';
-  // Weathered crooked main snag trunk with organic twisted deadwood grain
-  ctx.lineWidth = 26;
+  const trunkOffset = (t: number) =>
+    (t < 0.34 ? -12 + (t / 0.34) * 16 : t < 0.64 ? 10 - ((t - 0.34) / 0.30) * 20 : -6 + ((t - 0.64) / 0.36) * 14) * 0.75;
+
+  // Tapered crooked main snag trunk at native 128x256 texel ratio
+  ctx.fillStyle = 'rgb(84,76,64)';
   ctx.beginPath();
-  ctx.moveTo(cx - 4, h);
-  ctx.lineTo(cx + 8, h * 0.62);
-  ctx.lineTo(cx - 10, h * 0.34);
-  ctx.lineTo(cx + 4, h * 0.08);
-  ctx.stroke();
-  paintOrganicBarkTrunk(ctx, cx, h * 0.14, h, 8, 13, 2909, {
+  ctx.moveTo(cx + trunkOffset(1) - 24, h);
+  ctx.lineTo(cx + trunkOffset(0.65) - 18, h * 0.65);
+  ctx.lineTo(cx + trunkOffset(0.35) - 14, h * 0.35);
+  ctx.lineTo(cx + trunkOffset(0) - 9, h * 0.09);
+  ctx.lineTo(cx + trunkOffset(0) + 9, h * 0.09);
+  ctx.lineTo(cx + trunkOffset(0.35) + 14, h * 0.35);
+  ctx.lineTo(cx + trunkOffset(0.65) + 18, h * 0.65);
+  ctx.lineTo(cx + trunkOffset(1) + 24, h);
+  ctx.closePath();
+  ctx.fill();
+
+  paintOrganicBarkTrunk(ctx, cx, h * 0.09, h, 9, 23, 2909, {
     baseRgb: [86, 78, 66],
     ridgeTint: [14, 12, 8],
-    ridgeFreq: 4.0,
-    verticalScale: 1.8,
-    contrast: 1.08,
-    centerOffsetAt: (t) => (t < 0.34 ? -10 + (t / 0.34) * 14 : t < 0.62 ? 8 - ((t - 0.34) / 0.28) * 18 : -4 + ((t - 0.62) / 0.38) * 12) * 0.55,
+    ridgeFreq: 3.4,
+    verticalScale: 2.2,
+    contrast: 1.06,
+    baseMoss: 0.08,
+    centerOffsetAt: trunkOffset,
     palette: DEAD_WOOD_PALETTE,
   });
 
-  // Bare snapped branches
-  const limbs = [
-    [cx + 4, h * 0.72, cx + 92, h * 0.58, 12],
-    [cx + 2, h * 0.56, cx - 88, h * 0.42, 11],
-    [cx - 6, h * 0.44, cx + 82, h * 0.28, 10],
-    [cx - 8, h * 0.30, cx - 72, h * 0.16, 8],
-    [cx + 2, h * 0.22, cx + 54, h * 0.10, 7],
-    [cx + 46, h * 0.64, cx + 104, h * 0.48, 6],
-    [cx - 46, h * 0.49, cx - 96, h * 0.32, 6],
+  // Bare snapped branches & finer weathered secondary twigs
+  ctx.lineCap = 'round';
+  const limbs: ReadonlyArray<readonly [number, number, number, number, number]> = [
+    [cx + 6, h * 0.72, cx + w * 0.30, h * 0.58, 12],
+    [cx + 2, h * 0.57, cx - w * 0.28, h * 0.43, 11],
+    [cx - 6, h * 0.44, cx + w * 0.27, h * 0.29, 10],
+    [cx - 8, h * 0.31, cx - w * 0.24, h * 0.17, 8],
+    [cx + 2, h * 0.22, cx + w * 0.18, h * 0.10, 7],
+    [cx + w * 0.15, h * 0.64, cx + w * 0.34, h * 0.49, 6],
+    [cx - w * 0.15, h * 0.49, cx - w * 0.31, h * 0.33, 6],
+    [cx + w * 0.13, h * 0.36, cx + w * 0.29, h * 0.20, 5],
+    [cx - w * 0.13, h * 0.24, cx - w * 0.27, h * 0.11, 5],
   ];
   for (let i = 0; i < limbs.length; i++) {
     const [x0, y0, x1, y1, lw] = limbs[i];
@@ -1605,28 +1622,22 @@ function buildDeadTreeTexture(): THREE.CanvasTexture {
     ctx.lineWidth = lw;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
-    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -12 : 12), (y0 + y1) * 0.5 + 8);
+    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -14 : 14), (y0 + y1) * 0.5 + 8);
     ctx.lineTo(x1, y1);
     ctx.stroke();
+
+    // Snapped twig forks
+    ctx.strokeStyle = i % 2 === 0 ? 'rgb(70,64,54)' : 'rgb(88,80,68)';
+    ctx.lineWidth = Math.max(4, lw * 0.5);
+    const mx = (x0 + x1) * 0.58;
+    const my = (y0 + y1) * 0.58;
+    ctx.beginPath();
+    ctx.moveTo(mx, my);
+    ctx.lineTo(mx + (x1 > x0 ? 22 : -22), my - 24);
+    ctx.stroke();
   }
-  const { canvas, ctx: outCtx } = makeCanvas(outW, outH);
-  const src = hi.getContext('2d')!.getImageData(0, 0, w, h).data;
-  const img = outCtx.createImageData(outW, outH);
-  const dst = img.data;
-  for (let y = 0; y < outH; y++) {
-    const sy = Math.min(h - 1, y * 4);
-    for (let x = 0; x < outW; x++) {
-      const sx = Math.min(w - 1, x * 4);
-      const si = (sy * w + sx) * 4;
-      const di = (y * outW + x) * 4;
-      dst[di] = src[si];
-      dst[di + 1] = src[si + 1];
-      dst[di + 2] = src[si + 2];
-      dst[di + 3] = src[si + 3] >= 128 ? 255 : 0;
-    }
-  }
-  outCtx.putImageData(img, 0, 0);
-  return makeNearestTexture(canvas, false, true);
+  const barkSnap = snapshotBarkLayer(hi);
+  return downscaleAlphaCut(hi, outW, outH, true, true, DEAD_WOOD_PALETTE, barkSnap, DEAD_WOOD_PALETTE);
 }
 
 function buildTallGrassTexture(): THREE.CanvasTexture {
@@ -2208,7 +2219,7 @@ function downsampleAlphaCutout(hi: HTMLCanvasElement, outW: number, outH: number
   }
   removeDetachedAlphaIslands(dst, outW, outH, true);
   outCtx.putImageData(img, 0, 0);
-  return makeNearestTexture(canvas, false, true);
+  return makeNearestTexture(canvas, false, true, { keepSize: true });
 }
 
 /** Low spreading Carpathian juniper cushion shrub with dark olive/blue-green sprays. */
@@ -2809,41 +2820,50 @@ function buildPineSnowTexture(): THREE.CanvasTexture {
   return downsampleAlphaCutout(hi, outW, outH);
 }
 
-/** Frosted dead snag with snow ridges along upper limbs. */
+/** Frosted dead snag with snow ridges along upper limbs (native 128x256). */
 function buildDeadTreeSnowTexture(): THREE.CanvasTexture {
-  const outW = 96;
-  const outH = 192;
+  const outW = TREE_TEX_W; // 128
+  const outH = TREE_TEX_H; // 256
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
+  const trunkOffset = (t: number) =>
+    (t < 0.34 ? -12 + (t / 0.34) * 16 : t < 0.64 ? 10 - ((t - 0.34) / 0.30) * 20 : -6 + ((t - 0.64) / 0.36) * 14) * 0.75;
+
   ctx.lineCap = 'round';
-  ctx.strokeStyle = 'rgb(86,82,78)';
-  ctx.lineWidth = 24;
+  ctx.fillStyle = 'rgb(86,82,78)';
   ctx.beginPath();
-  ctx.moveTo(cx - 4, h);
-  ctx.lineTo(cx + 8, h * 0.62);
-  ctx.lineTo(cx - 10, h * 0.34);
-  ctx.lineTo(cx + 4, h * 0.08);
-  ctx.stroke();
-  paintOrganicBarkTrunk(ctx, cx, h * 0.14, h, 8, 13, 4909, {
+  ctx.moveTo(cx + trunkOffset(1) - 24, h);
+  ctx.lineTo(cx + trunkOffset(0.65) - 18, h * 0.65);
+  ctx.lineTo(cx + trunkOffset(0.35) - 14, h * 0.35);
+  ctx.lineTo(cx + trunkOffset(0) - 9, h * 0.09);
+  ctx.lineTo(cx + trunkOffset(0) + 9, h * 0.09);
+  ctx.lineTo(cx + trunkOffset(0.35) + 14, h * 0.35);
+  ctx.lineTo(cx + trunkOffset(0.65) + 18, h * 0.65);
+  ctx.lineTo(cx + trunkOffset(1) + 24, h);
+  ctx.closePath();
+  ctx.fill();
+  paintOrganicBarkTrunk(ctx, cx, h * 0.09, h, 9, 23, 4909, {
     baseRgb: [84, 78, 68],
     ridgeTint: [14, 12, 8],
-    ridgeFreq: 4.2,
-    verticalScale: 1.8,
-    contrast: 1.22,
-    centerOffsetAt: (t) => (t < 0.34 ? -10 + (t / 0.34) * 14 : t < 0.62 ? 8 - ((t - 0.34) / 0.28) * 18 : -4 + ((t - 0.62) / 0.38) * 12) * 0.55,
+    ridgeFreq: 3.4,
+    verticalScale: 2.2,
+    contrast: 1.12,
+    centerOffsetAt: trunkOffset,
     palette: DEAD_WOOD_PALETTE,
   });
 
-  const limbs = [
-    [cx + 4, h * 0.72, cx + 92, h * 0.58, 12],
-    [cx + 2, h * 0.56, cx - 88, h * 0.42, 11],
-    [cx - 6, h * 0.44, cx + 82, h * 0.28, 10],
-    [cx - 8, h * 0.30, cx - 72, h * 0.16, 8],
-    [cx + 2, h * 0.22, cx + 54, h * 0.10, 7],
-    [cx + 46, h * 0.64, cx + 104, h * 0.48, 6],
-    [cx - 46, h * 0.49, cx - 96, h * 0.32, 6],
+  const limbs: ReadonlyArray<readonly [number, number, number, number, number]> = [
+    [cx + 6, h * 0.72, cx + w * 0.30, h * 0.58, 12],
+    [cx + 2, h * 0.57, cx - w * 0.28, h * 0.43, 11],
+    [cx - 6, h * 0.44, cx + w * 0.27, h * 0.29, 10],
+    [cx - 8, h * 0.31, cx - w * 0.24, h * 0.17, 8],
+    [cx + 2, h * 0.22, cx + w * 0.18, h * 0.10, 7],
+    [cx + w * 0.15, h * 0.64, cx + w * 0.34, h * 0.49, 6],
+    [cx - w * 0.15, h * 0.49, cx - w * 0.31, h * 0.33, 6],
+    [cx + w * 0.13, h * 0.36, cx + w * 0.29, h * 0.20, 5],
+    [cx - w * 0.13, h * 0.24, cx - w * 0.27, h * 0.11, 5],
   ];
   for (let i = 0; i < limbs.length; i++) {
     const [x0, y0, x1, y1, lw] = limbs[i];
@@ -2851,16 +2871,16 @@ function buildDeadTreeSnowTexture(): THREE.CanvasTexture {
     ctx.lineWidth = lw;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
-    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -12 : 12), (y0 + y1) * 0.5 + 8);
+    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -14 : 14), (y0 + y1) * 0.5 + 8);
     ctx.lineTo(x1, y1);
     ctx.stroke();
 
     ctx.strokeStyle = pickSnowColor(i / limbs.length);
-    ctx.lineWidth = Math.max(4, lw * 0.65);
+    ctx.lineWidth = Math.max(4, lw * 0.62);
     ctx.beginPath();
-    ctx.moveTo(x0, y0 - 6);
-    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -12 : 12), (y0 + y1) * 0.5 + 1);
-    ctx.lineTo(x1, y1 - 6);
+    ctx.moveTo(x0, y0 - 5);
+    ctx.lineTo((x0 + x1) * 0.5 + (i % 2 === 0 ? -14 : 14), (y0 + y1) * 0.5 + 2);
+    ctx.lineTo(x1, y1 - 5);
     ctx.stroke();
   }
   return downsampleAlphaCutout(hi, outW, outH);
@@ -4095,90 +4115,150 @@ function buildMtnSaplingTexture(snowy: boolean): THREE.CanvasTexture {
   });
 }
 
-/** Rust-coloured dead conifer snag (bare skeletal drooping limbs & sparse dead rust needle patches, 96x224). */
+const RUST_DEAD_NEEDLE_PALETTE: ReadonlyArray<RGB> = [
+  [54, 28, 16],
+  [74, 38, 20],
+  [92, 46, 24],
+  [112, 56, 28],
+  [128, 64, 32],
+  [64, 42, 28],
+];
+
+const RUST_DEAD_NEEDLE_SNOW_PALETTE: ReadonlyArray<RGB> = [
+  ...RUST_DEAD_NEEDLE_PALETTE,
+  [142, 156, 174],
+  [174, 186, 202],
+  [202, 210, 218],
+];
+
+/** Rust-coloured dead conifer snag (fine skeletal drooping limbs & ragged rust needle sprigs, native 128x256). */
 function buildMtnDeadConiferTexture(snowy: boolean): THREE.CanvasTexture {
-  const outW = 96;
-  const outH = 224;
+  const outW = TREE_TEX_W; // 128
+  const outH = TREE_TEX_H; // 256
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
 
-  const trunkOffset = (t: number) => Math.sin(t * Math.PI * 2.1) * 7;
+  const trunkOffset = (t: number) => Math.sin(t * Math.PI * 2.1) * 8;
   ctx.fillStyle = 'rgb(74,52,36)';
   ctx.beginPath();
-  ctx.moveTo(cx - 17, h * 0.995);
-  ctx.lineTo(cx - 4, h * 0.04);
-  ctx.lineTo(cx + 4, h * 0.04);
-  ctx.lineTo(cx + 17, h * 0.995);
+  ctx.moveTo(cx + trunkOffset(1) - 21, h * 0.995);
+  ctx.lineTo(cx + trunkOffset(0) - 6, h * 0.04);
+  ctx.lineTo(cx + trunkOffset(0) + 6, h * 0.04);
+  ctx.lineTo(cx + trunkOffset(1) + 21, h * 0.995);
   ctx.closePath();
   ctx.fill();
-  paintOrganicBarkTrunk(ctx, cx, h * 0.08, h * 0.995, 6, 16, 7603, {
-    baseRgb: [78, 54, 38],
-    ridgeTint: [18, 8, 0],
-    ridgeFreq: 4.0,
-    verticalScale: 2.0,
-    contrast: 1.12,
+  paintOrganicBarkTrunk(ctx, cx, h * 0.06, h * 0.995, 7, 20, 7603, {
+    baseRgb: [76, 52, 36],
+    ridgeTint: [16, 8, 0],
+    ridgeFreq: 3.4,
+    verticalScale: 2.2,
+    contrast: 1.08,
+    baseMoss: snowy ? 0.0 : 0.10,
     centerOffsetAt: trunkOffset,
     palette: PINE_BARK_PALETTE,
   });
+  const barkSnap = snapshotBarkLayer(hi);
 
-  // Rust-brown needle palette (muted early-2000s, never neon)
-  const rustPalette = ['rgb(78,38,20)', 'rgb(104,48,24)', 'rgb(128,60,26)', 'rgb(144,72,32)', 'rgb(92,46,26)'];
-  const tiers = 13;
+  // Fine feathery drooping whorls & ragged rust needle sprigs matching native 128x256 PNW conifers
+  const rustColors = ['rgb(54,28,16)', 'rgb(74,38,20)', 'rgb(92,46,24)', 'rgb(112,56,28)', 'rgb(128,64,32)'];
+  ctx.lineCap = 'round';
+  const tiers = 18;
   for (let t = 0; t < tiers; t++) {
     const frac = t / (tiers - 1);
-    const yBase = h * (0.08 + frac * 0.78);
+    const yBase = h * (0.06 + frac * 0.80);
     const tx = cx + trunkOffset(frac);
-    const halfSpan = w * (0.06 + Math.pow(frac, 0.78) * 0.36);
+    const halfSpan = w * (0.05 + Math.pow(frac, 0.78) * 0.37);
 
     for (let side = -1; side <= 1; side += 2) {
       const r1 = hash1D(t * 47 + (side > 0 ? 11 : 3), 7621);
       const r2 = hash1D(t * 71 + (side > 0 ? 19 : 7), 7639);
-      const bx = tx + side * halfSpan * (0.55 + r1 * 0.45);
-      const by = yBase + 22 + r2 * 26;
+      const bx = tx + side * halfSpan * (0.58 + r1 * 0.42);
+      const by = yBase + 20 + frac * 22 + r2 * 26;
+      const mx = (tx + bx) * 0.5;
+      const my = (yBase + by) * 0.5 + 8;
 
-      ctx.strokeStyle = snowy ? 'rgb(84,74,64)' : 'rgb(64,46,34)';
-      ctx.lineWidth = 7 + frac * 3;
+      ctx.strokeStyle = snowy ? 'rgb(76,66,56)' : 'rgb(58,42,30)';
+      ctx.lineWidth = 5 + frac * 4;
       ctx.beginPath();
       ctx.moveTo(tx, yBase);
-      ctx.lineTo(bx, by);
+      ctx.quadraticCurveTo(mx, my, bx, by);
       ctx.stroke();
 
-      // Sparse ragged dead rust needle tufts clinging to skeletal whorls
-      const tufts = 5 + Math.floor(frac * 6);
-      for (let k = 0; k < tufts; k++) {
-        const kt = (k + 0.3) / tufts;
+      // Secondary wispy sub-twigs drooping off the main limb
+      const subCount = 5 + Math.floor(frac * 7);
+      for (let k = 0; k < subCount; k++) {
+        const kt = (k + 0.15) / subCount;
         const kr = hash1D(t * 131 + k * 29 + (side > 0 ? 5 : 2), 7673);
-        if (kr < 0.22) continue;
-        const nx = tx + (bx - tx) * kt + (kr - 0.5) * 18;
-        const ny = yBase + (by - yBase) * kt + 6 + kr * 12;
-        ctx.fillStyle = rustPalette[Math.floor(kr * rustPalette.length) % rustPalette.length];
-        ctx.beginPath();
-        ctx.ellipse(nx, ny, 14 + kr * 10, 8 + kr * 6, side * 0.42, 0, Math.PI * 2);
-        ctx.fill();
+        const kr2 = hash1D(t * 157 + k * 43 + (side > 0 ? 13 : 7), 7687);
+        const inv = 1 - kt;
+        const sx = inv * inv * tx + 2 * inv * kt * mx + kt * kt * bx;
+        const sy = inv * inv * yBase + 2 * inv * kt * my + kt * kt * by;
+        const twigLen = 14 + frac * 20 + kr * 16;
+        const twigAng = side * (0.65 + kr2 * 0.55) + 0.55;
+        const ex = sx + Math.sin(twigAng) * twigLen * side * 0.48 + side * (4 + kr * 8);
+        const ey = sy + Math.abs(Math.cos(twigAng)) * twigLen * 0.65 + 6;
 
-        if (snowy && kr > 0.56) {
-          ctx.fillStyle = pickSnowColor(kr);
-          ctx.beginPath();
-          ctx.ellipse(nx, ny - 6, 11 + kr * 7, 6 + kr * 4, side * 0.35, 0, Math.PI * 2);
-          ctx.fill();
+        ctx.strokeStyle = 'rgb(54,36,24)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        // Clinging fine dead rust needle sprigs (1-2 texel crisp strokes instead of big blocks)
+        if (kr > 0.18) {
+          const needles = 4 + Math.floor(kr2 * 4);
+          for (let n = 0; n < needles; n++) {
+            const nt = n / Math.max(1, needles - 1);
+            const nr = hash1D(t * 193 + k * 53 + n * 17 + (side > 0 ? 9 : 1), 7699);
+            const nx = sx + (ex - sx) * nt + (nr - 0.5) * 6;
+            const ny = sy + (ey - sy) * nt + (nr - 0.5) * 5;
+            const nLen = 8 + nr * 10;
+            const nAng = Math.PI * 0.5 + side * (0.28 + (nr - 0.5) * 0.9);
+            ctx.strokeStyle = rustColors[Math.floor(nr * rustColors.length) % rustColors.length];
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(nx, ny);
+            ctx.lineTo(nx + Math.cos(nAng) * nLen * side, ny + Math.sin(nAng) * nLen);
+            ctx.stroke();
+          }
+
+          if (snowy && kr > 0.58) {
+            ctx.strokeStyle = pickSnowColor(kr2);
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(sx - 4, sy - 3);
+            ctx.lineTo(sx + (ex - sx) * 0.55 + side * 4, sy + (ey - sy) * 0.35 - 2);
+            ctx.stroke();
+          }
         }
       }
     }
   }
 
-  return downsampleAlphaCutout(hi, outW, outH);
+  return downscaleAlphaCut(
+    hi,
+    outW,
+    outH,
+    true,
+    true,
+    PINE_BARK_PALETTE,
+    barkSnap,
+    snowy ? RUST_DEAD_NEEDLE_SNOW_PALETTE : RUST_DEAD_NEEDLE_PALETTE,
+  );
 }
 
-/** European Beech: straight silvery-grey trunk + dense rounded dome crown with deep inner vault. */
+/** European Beech: straight silvery-grey trunk + dense rounded dome crown with deep inner vault (native 128x256). */
 function buildBeechTexture(): THREE.CanvasTexture {
-  const out = 128;
-  const { canvas: hi, ctx } = makeCanvas(out * 4, out * 4);
+  const outW = TREE_TEX_W; // 128
+  const outH = TREE_TEX_H; // 256
+  const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
-  const botHalf = 22;
+  const botHalf = 24;
 
   ctx.fillStyle = 'rgb(106,102,96)';
   ctx.beginPath();
@@ -4191,9 +4271,9 @@ function buildBeechTexture(): THREE.CanvasTexture {
   paintOrganicBarkTrunk(ctx, cx, h * 0.34, h, 10, botHalf, 8101, {
     baseRgb: [108, 104, 98],
     ridgeTint: [10, 10, 8],
-    ridgeFreq: 3.4,
-    verticalScale: 1.5,
-    contrast: 0.90,
+    ridgeFreq: 3.1,
+    verticalScale: 2.4,
+    contrast: 0.88,
     baseMoss: 0.08,
     palette: BEECH_BARK_PALETTE,
   });
@@ -4208,21 +4288,21 @@ function buildBeechTexture(): THREE.CanvasTexture {
     ctx.lineWidth = 11;
     ctx.beginPath();
     ctx.moveTo(cx, sy);
-    ctx.lineTo(cx + Math.sin(ang) * len, sy - Math.cos(ang * 0.6) * len * 0.85);
+    ctx.lineTo(cx + Math.sin(ang) * len, sy - Math.cos(ang * 0.6) * len * 1.45);
     ctx.stroke();
   }
 
   // Dense layered dome canopy (distinct smooth rounded silhouette vs ragged oak)
   const cy = h * 0.42;
   for (let pass = 0; pass < 2; pass++) {
-    const count = pass === 0 ? 44 : 28;
+    const count = pass === 0 ? 64 : 40;
     for (let i = 0; i < count; i++) {
       const a = hash1D(i * 29 + pass * 11, 8123) * Math.PI * 2;
       const rr = pass === 0 ? Math.pow(hash1D(i * 43, 8147), 0.56) : Math.pow(hash1D(i * 47, 8161), 0.72);
-      const lx = cx + Math.cos(a) * rr * w * 0.36;
-      const ly = cy + Math.sin(a) * rr * h * 0.28 + (pass === 0 ? 12 : -6);
-      const rx = 28 + hash1D(i * 17, 8171) * 18;
-      const ry = 20 + hash1D(i * 19, 8179) * 12;
+      const lx = cx + Math.cos(a) * rr * w * 0.37;
+      const ly = cy + Math.sin(a) * rr * h * 0.28 + (pass === 0 ? 18 : -10);
+      const rx = 24 + hash1D(i * 17, 8171) * 16;
+      const ry = 24 + hash1D(i * 19, 8179) * 16;
       const shade = (cy - ly) / (h * 0.32) * 0.26 + hash1D(i * 31 + pass * 7, 8191) * 0.74;
       ctx.fillStyle =
         shade > 0.76 ? 'rgb(66,94,38)' :
@@ -4233,42 +4313,42 @@ function buildBeechTexture(): THREE.CanvasTexture {
       ctx.fill();
     }
   }
-  return downscaleAlphaCut(hi, out, out, false, true, BEECH_BARK_PALETTE, barkSnap);
+  return downscaleAlphaCut(hi, outW, outH, false, true, BEECH_BARK_PALETTE, barkSnap);
 }
 
-/** Aspen / Poplar: tall slender pale greenish-cream trunk with dark diamond knots & high narrow crown. */
+/** Aspen / Poplar: tall slender pale greenish-cream trunk with dark diamond knots & high narrow crown (native 128x256). */
 function buildAspenTexture(): THREE.CanvasTexture {
-  const outW = 96;
-  const outH = 224;
+  const outW = TREE_TEX_W; // 128
+  const outH = TREE_TEX_H; // 256
   const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4);
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
-  const botHalf = 15;
+  const botHalf = 18;
 
   ctx.fillStyle = 'rgb(148,146,130)';
   ctx.beginPath();
   ctx.moveTo(cx - botHalf, h);
-  ctx.lineTo(cx - 6, h * 0.16);
-  ctx.lineTo(cx + 6, h * 0.16);
+  ctx.lineTo(cx - 7, h * 0.16);
+  ctx.lineTo(cx + 7, h * 0.16);
   ctx.lineTo(cx + botHalf, h);
   ctx.closePath();
   ctx.fill();
-  paintOrganicBarkTrunk(ctx, cx, h * 0.16, h, 6, botHalf, 8311, {
+  paintOrganicBarkTrunk(ctx, cx, h * 0.16, h, 7, botHalf, 8311, {
     baseRgb: [148, 146, 128],
     ridgeTint: [14, 14, 10],
-    ridgeFreq: 3.0,
-    verticalScale: 2.1,
-    contrast: 0.90,
+    ridgeFreq: 2.8,
+    verticalScale: 2.3,
+    contrast: 0.86,
     baseMoss: 0.04,
     palette: ASPEN_BARK_PALETTE,
   });
   // Signature dark aspen branch-scar diamonds & furrowed dark base
-  for (let k = 0; k < 20; k++) {
-    const ky = h * (0.28 + hash1D(k * 23, 8329) * 0.64);
+  for (let k = 0; k < 22; k++) {
+    const ky = h * (0.28 + hash1D(k * 23, 8329) * 0.62);
     const t = (ky - h * 0.16) / (h * 0.84);
-    const hw = 6 + (botHalf - 6) * t;
-    const kx = cx + (hash1D(k * 41, 8353) - 0.5) * hw * 0.9;
+    const hw = 7 + (botHalf - 7) * t;
+    const kx = cx + (hash1D(k * 41, 8353) - 0.5) * hw * 0.92;
     const kw = 6 + hash1D(k * 17, 8363) * hw * 0.55;
     ctx.fillStyle = k % 3 === 0 ? 'rgb(40,38,32)' : 'rgb(68,66,56)';
     ctx.fillRect(Math.round(kx - kw * 0.5), Math.round(ky), Math.round(kw), 5 + (k % 2) * 3);
@@ -4278,7 +4358,7 @@ function buildAspenTexture(): THREE.CanvasTexture {
   const barkSnap = snapshotBarkLayer(hi);
 
   // High narrow trembling column crown (starts ~44% down so pale tall stem reads clearly!)
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 84; i++) {
     const r1 = hash1D(i * 19, 8387);
     const r2 = hash1D(i * 37, 8389);
     const ny = 0.08 + r1 * 0.52;
@@ -4298,7 +4378,7 @@ function buildAspenTexture(): THREE.CanvasTexture {
       shade > 0.42 ? 'rgb(84,102,42)' :
       shade > 0.20 ? 'rgb(58,76,32)' : 'rgb(40,56,24)';
     ctx.beginPath();
-    ctx.ellipse(lx, ly, 16 + r2 * 10, 12 + r1 * 8, r2 * 1.4, 0, Math.PI * 2);
+    ctx.ellipse(lx, ly, 16 + r2 * 10, 14 + r1 * 8, r2 * 1.4, 0, Math.PI * 2);
     ctx.fill();
   }
   return downscaleAlphaCut(hi, outW, outH, false, true, ASPEN_BARK_PALETTE, barkSnap);
@@ -4642,157 +4722,127 @@ function buildSpeciesBareTexture(opts: {
 }
 
 /**
- * Authentic PS1/PS2 64x96 crossed-plane cut tree stump:
- * - Wide flared roots grounded flush at the bottom edge (h)
- * - Deep furrowed dark bark painted with paintOrganicBarkTrunk
- * - Angled oval pale splintered heartwood cut top with growth rings & cracks
- * - Snowy variant adds a sculpted cool off-white/ice-blue/slate snow pillow cap & root drifts
+ * Authentic PS1/PS2 20x16 crossed-plane cut tree stump (~22.7x22.9 tex/m on ~0.88x0.70m card,
+ * matching square world-space texel density with surrounding forest trees & terrain):
+ * - Flared roots grounded flush at the bottom edge (h)
+ * - Furrowed dark bark painted with paintOrganicBarkTrunk
+ * - Angled oval pale heartwood cut top with growth ring & crack
+ * - Snowy variant adds a cool off-white/slate snow pillow cap & root frost
  */
 function buildStumpTexture(snowy: boolean): THREE.CanvasTexture {
-  const outW = STANDARD_TEX_W; // 64
-  const outH = STANDARD_TEX_H; // 96
-  const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4); // 256 x 384
+  const outW = 20;
+  const outH = 16;
+  const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4); // 80 x 64
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
   const cutY = Math.round(h * 0.24);
-  const topHW = w * 0.28;
-  const botHW = w * 0.34;
+  const topHW = w * 0.26;
+  const botHW = w * 0.33;
 
   // Flared lateral roots anchoring stump into terrain
   const rootDefs = [
-    { x0: cx - 32, y0: h * 0.62, x1: cx - 108, y1: h, w0: 32, w1: 12 },
-    { x0: cx - 16, y0: h * 0.68, x1: cx - 64, y1: h, w0: 28, w1: 16 },
-    { x0: cx + 16, y0: h * 0.68, x1: cx + 66, y1: h, w0: 28, w1: 16 },
-    { x0: cx + 32, y0: h * 0.62, x1: cx + 110, y1: h, w0: 32, w1: 12 },
+    { x0: cx - 10, y0: h * 0.60, x1: cx - 34, y1: h, w0: 10, w1: 4 },
+    { x0: cx - 5, y0: h * 0.66, x1: cx - 20, y1: h, w0: 9, w1: 5 },
+    { x0: cx + 5, y0: h * 0.66, x1: cx + 21, y1: h, w0: 9, w1: 5 },
+    { x0: cx + 10, y0: h * 0.60, x1: cx + 35, y1: h, w0: 10, w1: 4 },
   ];
   for (let i = 0; i < rootDefs.length; i++) {
     const r = rootDefs[i];
     ctx.fillStyle = i % 2 === 0 ? 'rgb(52,38,26)' : 'rgb(64,46,32)';
     ctx.beginPath();
     ctx.moveTo(r.x0, r.y0);
-    ctx.quadraticCurveTo((r.x0 + r.x1) * 0.5 + (r.x1 < cx ? -10 : 10), (r.y0 + r.y1) * 0.54, r.x1 - r.w1, r.y1);
+    ctx.quadraticCurveTo((r.x0 + r.x1) * 0.5 + (r.x1 < cx ? -3 : 3), (r.y0 + r.y1) * 0.56, r.x1 - r.w1, r.y1);
     ctx.lineTo(r.x1 + r.w1, r.y1);
-    ctx.quadraticCurveTo((r.x0 + r.x1) * 0.5 + (r.x1 < cx ? 8 : -8), (r.y0 + r.y1) * 0.62, r.x0 + (r.x1 < cx ? r.w0 : -r.w0), r.y0 + 22);
+    ctx.quadraticCurveTo((r.x0 + r.x1) * 0.5 + (r.x1 < cx ? 2 : -2), (r.y0 + r.y1) * 0.62, r.x0 + (r.x1 < cx ? r.w0 : -r.w0), r.y0 + 6);
     ctx.closePath();
     ctx.fill();
   }
 
-  // Slight base fill so alpha stays solid behind flared trunk taper
+  // Solid base fill behind flared trunk taper
   ctx.fillStyle = 'rgb(58,42,28)';
   ctx.beginPath();
-  ctx.moveTo(cx - topHW, cutY + 12);
-  ctx.lineTo(cx + topHW, cutY + 12);
-  ctx.lineTo(cx + botHW + 20, h);
-  ctx.lineTo(cx - botHW - 20, h);
+  ctx.moveTo(cx - topHW, cutY + 3);
+  ctx.lineTo(cx + topHW, cutY + 3);
+  ctx.lineTo(cx + botHW + 6, h);
+  ctx.lineTo(cx - botHW - 6, h);
   ctx.closePath();
   ctx.fill();
 
-  // Organic furrowed PS1/PS2 bark body
-  paintOrganicBarkTrunk(ctx, cx, cutY + 4, h, topHW, botHW + 14, snowy ? 7309 : 7307, {
+  // Organic furrowed PS1/PS2 bark body matching world texel density
+  paintOrganicBarkTrunk(ctx, cx, cutY + 2, h, topHW, botHW + 4, snowy ? 7309 : 7307, {
     baseRgb: snowy ? [66, 54, 44] : [76, 56, 38],
-    ridgeTint: [18, 11, 2],
-    ridgeFreq: 5.4,
-    verticalScale: 2.2,
-    contrast: 1.32,
-    baseMoss: snowy ? 0.0 : 0.36,
+    ridgeTint: [16, 10, 2],
+    ridgeFreq: 2.9,
+    verticalScale: 1.0,
+    contrast: 1.12,
+    baseMoss: snowy ? 0.0 : 0.34,
     palette: WOOD_PALETTE,
   });
 
-  // Subtle vertical dark buttress clefts between roots
-  for (let i = 0; i < 4; i++) {
-    const off = (i - 1.5) * 34;
+  // Subtle dark buttress clefts between roots
+  for (let i = 0; i < 3; i++) {
+    const off = (i - 1) * 12;
     ctx.strokeStyle = 'rgb(30,22,16)';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.moveTo(cx + off * 0.65, h * 0.64);
-    ctx.quadraticCurveTo(cx + off * 0.9, h * 0.84, cx + off * 1.15, h);
+    ctx.moveTo(cx + off * 0.7, h * 0.62);
+    ctx.lineTo(cx + off * 1.15, h);
     ctx.stroke();
   }
 
   // Angled splintered pale heartwood cut top
-  const rx = topHW + 6;
-  const ry = 26;
+  const rx = topHW + 2;
+  const ry = 7;
   ctx.fillStyle = 'rgb(96,74,48)';
   ctx.beginPath();
-  ctx.ellipse(cx, cutY + 4, rx + 4, ry + 5, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, cutY + 2, rx + 2, ry + 2, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = 'rgb(142,114,78)';
   ctx.beginPath();
   ctx.ellipse(cx, cutY, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
-  // Growth rings + heartwood split
   ctx.strokeStyle = 'rgb(108,82,52)';
   ctx.lineWidth = 4;
   ctx.beginPath();
-  ctx.ellipse(cx, cutY, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, cutY, rx * 0.56, ry * 0.56, 0, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = 'rgb(164,136,96)';
-  ctx.beginPath();
-  ctx.ellipse(cx, cutY, rx * 0.36, ry * 0.36, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgb(74,54,36)';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(cx - rx * 0.55, cutY - 6);
-  ctx.lineTo(cx + 2, cutY + 2);
-  ctx.lineTo(cx + rx * 0.45, cutY + 10);
-  ctx.stroke();
+  ctx.fillStyle = 'rgb(74,54,36)';
+  ctx.fillRect(Math.round(cx - 2), Math.round(cutY - 2), 4, 4);
 
   if (snowy) {
-    // Sculpted layered cool off-white snow pillow cap on cut top (never flat pure white)
-    for (let i = 0; i < 18; i++) {
-      const r1 = hash1D(i * 17, 7411);
-      const r2 = hash1D(i * 29, 7417);
-      const px = cx + (r1 - 0.5) * rx * 1.85;
-      const py = cutY - 12 + (r2 - 0.5) * 28;
-      const prx = 18 + r1 * 18;
-      const pry = 12 + r2 * 10;
-      ctx.fillStyle = pickSnowColor(r2 * 0.85 + 0.15);
-      ctx.beginPath();
-      ctx.ellipse(px, py, prx, pry, (r1 - 0.5) * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Dripping snow lip along front edge with slate shadow underside
-    for (let i = 0; i < 9; i++) {
-      const frac = i / 8;
-      const lx = cx - rx * 0.86 + frac * rx * 1.72;
-      const droop = 8 + hash1D(i * 37, 7433) * 26;
-      ctx.fillStyle = 'rgb(122,138,158)';
-      ctx.beginPath();
-      ctx.ellipse(lx, cutY + droop * 0.65 + 6, 12, 8, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = pickSnowColor(hash1D(i * 43, 7451));
-      ctx.beginPath();
-      ctx.ellipse(lx, cutY + droop * 0.52, 12, 9, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Pixelated bark frost crevices & drifted root pockets
-    for (let py = cutY + 24; py < h; py += 4) {
+    // Cool off-white snow pillow cap on cut top
+    ctx.fillStyle = 'rgb(126,142,162)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cutY + 2, rx + 1, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = pickSnowColor(0.68);
+    ctx.beginPath();
+    ctx.ellipse(cx, cutY - 2, rx + 1, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = pickSnowColor(0.92);
+    ctx.fillRect(Math.round(cx - rx * 0.6), Math.round(cutY - 6), Math.round(rx * 1.1), 4);
+    // Scattered frost & root snow pixels
+    for (let py = cutY + 12; py < h; py += 4) {
       const t = (py - cutY) / (h - cutY);
-      const hw = topHW + (botHW + 12 - topHW) * t;
-      for (let px = cx - hw; px <= cx + hw; px += 4) {
-        const n = tileableNoise2D((px / w) * 6, (py / h) * 8, 6, 8, 7477);
+      const hw = topHW + (botHW + 4 - topHW) * t;
+      for (let px = Math.floor((cx - hw) / 4) * 4; px <= cx + hw; px += 4) {
         const hsh = hash2D(Math.floor(px / 4), Math.floor(py / 4), 7489);
-        const rootDrift = t > 0.72 ? (t - 0.72) / 0.28 : 0;
-        const frostRidge = n > 0.68 && hsh > 0.45 && t < 0.45;
-        if (frostRidge || (rootDrift > 0.15 && n + rootDrift * 0.48 > 0.72 && hsh > 0.35)) {
-          ctx.fillStyle = pickSnowColor(n * 0.7 + hsh * 0.3);
+        if (t > 0.78 ? hsh > 0.42 : hsh > 0.86) {
+          ctx.fillStyle = pickSnowColor(hsh);
           ctx.fillRect(px, py, 4, 4);
         }
       }
     }
   } else {
-    // Grounded woodland moss tufts nestled into lower root crevices
-    for (let i = 0; i < 16; i++) {
+    // Chunky woodland moss specks nestled into lower roots
+    for (let i = 0; i < 6; i++) {
       const r1 = hash1D(i * 23, 7507);
       const r2 = hash1D(i * 41, 7517);
-      const mx = cx + (r1 - 0.5) * botHW * 2.1;
-      const my = h * (0.76 + r2 * 0.22);
+      const mx = Math.floor((cx + (r1 - 0.5) * botHW * 2.0) / 4) * 4;
+      const my = Math.floor((h * (0.78 + r2 * 0.16)) / 4) * 4;
       ctx.fillStyle = r2 > 0.5 ? 'rgb(52,72,34)' : 'rgb(38,56,28)';
-      ctx.beginPath();
-      ctx.ellipse(mx, my, 12 + r1 * 10, 7 + r2 * 6, (r1 - 0.5) * 0.4, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(mx, my, 4 + (r1 > 0.5 ? 4 : 0), 4);
     }
   }
 
@@ -4800,15 +4850,16 @@ function buildStumpTexture(snowy: boolean): THREE.CanvasTexture {
 }
 
 /**
- * Authentic PS1/PS2 64x96 crossed-plane tall lightning-split snag stump:
+ * Authentic PS1/PS2 18x24 crossed-plane tall lightning-split snag stump (~21.4x21.8 tex/m on ~0.84x1.10m card,
+ * matching square world-space texel density with buildStumpTexture and surrounding forest trees):
  * - Narrower weathered trunk with jagged splintered asymmetric top crown & broken stub
  * - Flared roots anchored flush at bottom edge (h)
- * - Snowy variant drapes cool textured snow ledges on top tips, stub, and root pockets
+ * - Snowy variant drapes cool snow ledges on top tips, stub, and root pockets
  */
 function buildTallSnagStumpTexture(snowy: boolean): THREE.CanvasTexture {
-  const outW = STANDARD_TEX_W; // 64
-  const outH = STANDARD_TEX_H; // 96
-  const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4); // 256 x 384
+  const outW = 18;
+  const outH = 24;
+  const { canvas: hi, ctx } = makeCanvas(outW * 4, outH * 4); // 72 x 96
   const w = hi.width;
   const h = hi.height;
   const cx = w * 0.5;
@@ -4818,19 +4869,19 @@ function buildTallSnagStumpTexture(snowy: boolean): THREE.CanvasTexture {
 
   // Flared dead roots at base
   const roots = [
-    { x0: cx - 22, y0: h * 0.72, x1: cx - 96, y1: h, w1: 12 },
-    { x0: cx - 10, y0: h * 0.76, x1: cx - 54, y1: h, w1: 14 },
-    { x0: cx + 10, y0: h * 0.76, x1: cx + 56, y1: h, w1: 14 },
-    { x0: cx + 22, y0: h * 0.72, x1: cx + 98, y1: h, w1: 12 },
+    { x0: cx - 7, y0: h * 0.72, x1: cx - 28, y1: h, w1: 4 },
+    { x0: cx - 3, y0: h * 0.76, x1: cx - 16, y1: h, w1: 4 },
+    { x0: cx + 3, y0: h * 0.76, x1: cx + 17, y1: h, w1: 4 },
+    { x0: cx + 7, y0: h * 0.72, x1: cx + 29, y1: h, w1: 4 },
   ];
   for (let i = 0; i < roots.length; i++) {
     const r = roots[i];
     ctx.fillStyle = i % 2 === 0 ? 'rgb(60,54,48)' : 'rgb(74,66,56)';
     ctx.beginPath();
     ctx.moveTo(r.x0, r.y0);
-    ctx.quadraticCurveTo((r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.58, r.x1 - r.w1, r.y1);
+    ctx.lineTo(r.x1 - r.w1, r.y1);
     ctx.lineTo(r.x1 + r.w1, r.y1);
-    ctx.lineTo(r.x0 + (r.x1 < cx ? 24 : -24), r.y0 + 18);
+    ctx.lineTo(r.x0 + (r.x1 < cx ? 8 : -8), r.y0 + 6);
     ctx.closePath();
     ctx.fill();
   }
@@ -4838,94 +4889,72 @@ function buildTallSnagStumpTexture(snowy: boolean): THREE.CanvasTexture {
   // Main weathered snag silhouette with jagged splintered crown
   ctx.fillStyle = 'rgb(72,64,56)';
   ctx.beginPath();
-  ctx.moveTo(cx - botHW - 12, h);
-  ctx.lineTo(cx - topHW - 4, h * 0.34);
-  ctx.lineTo(cx - topHW, crownY + 42);
-  ctx.lineTo(cx - 18, crownY + 12);
-  ctx.lineTo(cx - 4, crownY - 12);
-  ctx.lineTo(cx + 14, crownY + 26);
-  ctx.lineTo(cx + topHW - 6, crownY + 4);
-  ctx.lineTo(cx + topHW + 8, crownY + 52);
-  ctx.lineTo(cx + botHW + 14, h);
+  ctx.moveTo(cx - botHW - 4, h);
+  ctx.lineTo(cx - topHW - 2, h * 0.34);
+  ctx.lineTo(cx - topHW, crownY + 12);
+  ctx.lineTo(cx - 6, crownY + 4);
+  ctx.lineTo(cx - 2, crownY - 4);
+  ctx.lineTo(cx + 4, crownY + 8);
+  ctx.lineTo(cx + topHW - 2, crownY + 2);
+  ctx.lineTo(cx + topHW + 2, crownY + 14);
+  ctx.lineTo(cx + botHW + 4, h);
   ctx.closePath();
   ctx.fill();
 
-  // Organic weathered dead-wood bark over trunk body
-  paintOrganicBarkTrunk(ctx, cx, crownY + 44, h, topHW + 2, botHW + 8, snowy ? 7621 : 7607, {
+  // Organic weathered dead-wood bark matching world texel density
+  paintOrganicBarkTrunk(ctx, cx, crownY + 12, h, topHW + 1, botHW + 3, snowy ? 7621 : 7607, {
     baseRgb: snowy ? [76, 72, 66] : [88, 76, 62],
-    ridgeTint: [16, 14, 10],
-    ridgeFreq: 4.8,
-    verticalScale: 2.4,
-    contrast: 1.28,
-    baseMoss: snowy ? 0.0 : 0.16,
+    ridgeTint: [14, 12, 8],
+    ridgeFreq: 2.8,
+    verticalScale: 1.3,
+    contrast: 1.12,
+    baseMoss: snowy ? 0.0 : 0.14,
     palette: DEAD_WOOD_PALETTE,
   });
 
   // Broken side branch stub
   ctx.strokeStyle = 'rgb(78,68,58)';
-  ctx.lineWidth = 22;
+  ctx.lineWidth = 7;
   ctx.lineCap = 'butt';
   ctx.beginPath();
-  ctx.moveTo(cx + 18, h * 0.50);
-  ctx.lineTo(cx + 88, h * 0.40);
+  ctx.moveTo(cx + 5, h * 0.50);
+  ctx.lineTo(cx + 26, h * 0.40);
   ctx.stroke();
 
   // Exposed pale splintered heartwood shards at broken top
   ctx.fillStyle = 'rgb(142,126,102)';
   ctx.beginPath();
-  ctx.moveTo(cx - 26, crownY + 64);
-  ctx.lineTo(cx - 12, crownY + 12);
-  ctx.lineTo(cx - 4, crownY - 12);
-  ctx.lineTo(cx + 10, crownY + 48);
+  ctx.moveTo(cx - 8, crownY + 18);
+  ctx.lineTo(cx - 3, crownY - 4);
+  ctx.lineTo(cx + 4, crownY + 14);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = 'rgb(118,104,84)';
   ctx.beginPath();
-  ctx.moveTo(cx + 8, crownY + 68);
-  ctx.lineTo(cx + topHW - 6, crownY + 4);
-  ctx.lineTo(cx + topHW + 6, crownY + 56);
+  ctx.moveTo(cx + 3, crownY + 18);
+  ctx.lineTo(cx + topHW - 2, crownY + 2);
+  ctx.lineTo(cx + topHW + 2, crownY + 16);
   ctx.closePath();
   ctx.fill();
 
   // Vertical lightning split groove
-  ctx.strokeStyle = 'rgb(34,28,22)';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(cx + 2, crownY + 38);
-  ctx.lineTo(cx - 4, h * 0.46);
-  ctx.lineTo(cx + 8, h * 0.72);
-  ctx.stroke();
+  ctx.fillStyle = 'rgb(34,28,22)';
+  ctx.fillRect(Math.floor(cx / 4) * 4, Math.floor((crownY + 14) / 4) * 4, 4, 24);
 
   if (snowy) {
-    // Snow caps resting naturally on jagged crown tips (NOT covering the whole snag!)
-    const capPts: Array<[number, number, number, number]> = [
-      [cx - 6, crownY - 6, 20, 12],
-      [cx - 24, crownY + 26, 18, 11],
-      [cx + topHW - 4, crownY + 10, 20, 12],
-      [cx + 6, crownY + 42, 16, 10],
-      [cx + 58, h * 0.39, 34, 11], // snow ridge along broken stub branch
-    ];
-    for (let i = 0; i < capPts.length; i++) {
-      const [sx, sy, srx, sry] = capPts[i];
-      ctx.fillStyle = 'rgb(126,142,162)';
-      ctx.beginPath();
-      ctx.ellipse(sx, sy + 6, srx, sry, -0.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = pickSnowColor(0.35 + hash1D(i * 31, 7699) * 0.65);
-      ctx.beginPath();
-      ctx.ellipse(sx, sy, srx, sry, -0.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Crisp bark rime-frost speckles + root snow drifts
-    for (let py = crownY + 48; py < h; py += 4) {
+    // Snow caps resting naturally on jagged crown tips & stub branch
+    ctx.fillStyle = pickSnowColor(0.72);
+    ctx.fillRect(Math.floor((cx - 8) / 4) * 4, Math.floor((crownY - 4) / 4) * 4, 8, 4);
+    ctx.fillRect(Math.floor((cx + 4) / 4) * 4, Math.floor(crownY / 4) * 4, 8, 4);
+    ctx.fillStyle = pickSnowColor(0.55);
+    ctx.fillRect(Math.floor((cx + 12) / 4) * 4, Math.floor((h * 0.36) / 4) * 4, 12, 4);
+    for (let py = crownY + 16; py < h; py += 4) {
       const t = (py - crownY) / (h - crownY);
-      const hw = topHW + (botHW + 10 - topHW) * t;
-      for (let px = cx - hw; px <= cx + hw; px += 4) {
-        const n = tileableNoise2D((px / w) * 6, (py / h) * 8, 6, 8, 7717);
+      const hw = topHW + (botHW + 3 - topHW) * t;
+      for (let px = Math.floor((cx - hw) / 4) * 4; px <= cx + hw; px += 4) {
         const hsh = hash2D(Math.floor(px / 4), Math.floor(py / 4), 7727);
-        const rootDrift = t > 0.78 ? (t - 0.78) / 0.22 : 0;
-        if ((n > 0.70 && hsh > 0.44 && t < 0.50) || (rootDrift > 0.14 && n + rootDrift * 0.46 > 0.70 && hsh > 0.36)) {
-          ctx.fillStyle = pickSnowColor(n * 0.65 + hsh * 0.35);
+        if (t > 0.80 ? hsh > 0.44 : hsh > 0.88) {
+          ctx.fillStyle = pickSnowColor(hsh);
           ctx.fillRect(px, py, 4, 4);
         }
       }
@@ -5028,8 +5057,8 @@ export function createFoliageTextures(): FoliageTextureSet {
   const mtnPineSnowRaw = buildMtnPineTexture(true);
   const mtnSaplingSnowRaw = buildMtnSaplingTexture(true);
   const mtnDeadConiferSnowRaw = buildMtnDeadConiferTexture(true);
-  const beechBareRaw = buildSpeciesBareTexture({ outW: 128, outH: 128, topHalf: 10, botHalf: 22, crownStartFrac: 0.34, palette: BEECH_BARK_PALETTE, baseRgb: [108, 104, 98], seed: 9101 });
-  const aspenBareRaw = buildSpeciesBareTexture({ outW: 96, outH: 224, topHalf: 6, botHalf: 15, crownStartFrac: 0.18, palette: ASPEN_BARK_PALETTE, baseRgb: [148, 146, 128], seed: 9127 });
+  const beechBareRaw = buildSpeciesBareTexture({ outW: TREE_TEX_W, outH: TREE_TEX_H, topHalf: 10, botHalf: 24, crownStartFrac: 0.34, palette: BEECH_BARK_PALETTE, baseRgb: [108, 104, 98], seed: 9101 });
+  const aspenBareRaw = buildSpeciesBareTexture({ outW: TREE_TEX_W, outH: TREE_TEX_H, topHalf: 7, botHalf: 18, crownStartFrac: 0.18, palette: ASPEN_BARK_PALETTE, baseRgb: [148, 146, 128], seed: 9127 });
   const mapleBareRaw = buildSpeciesBareTexture({ outW: 128, outH: 128, topHalf: 9, botHalf: 22, crownStartFrac: 0.36, palette: WOOD_PALETTE, baseRgb: [76, 56, 38], seed: 9151 });
   const larchSnowRaw = buildLarchTexture(true);
   const alderBareRaw = buildSpeciesBareTexture({ outW: 112, outH: 200, topHalf: 9, botHalf: 24, crownStartFrac: 0.30, palette: WILLOW_BARK_PALETTE, baseRgb: [58, 50, 38], seed: 9173 });

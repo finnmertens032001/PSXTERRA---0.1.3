@@ -153,6 +153,7 @@ function paintBarkTrunk(
   const yStart = Math.max(0, Math.floor(yTop / step) * step);
   const yEnd = Math.ceil(yBot / step) * step;
   const hSpan = Math.max(step, yBot - yTop);
+  const phase = hash1D(seed, 311) * Math.PI * 2;
 
   for (let py = yStart; py < yEnd; py += step) {
     const t = Math.max(0, Math.min(1, (py + step * 0.5 - yTop) / hSpan));
@@ -161,14 +162,15 @@ function paintBarkTrunk(
     const cx = cxBase + (swayAmp !== 0 ? Math.sin(t * Math.PI * 1.4 + seed) * swayAmp : 0);
     const xStart = Math.floor((cx - hw) / step) * step;
     const xEnd = Math.ceil((cx + hw) / step) * step;
-    const gy = Math.floor(py / (step * 2));
+    const gy = Math.floor(py / step);
 
     for (let px = xStart; px <= xEnd; px += step) {
       const u = (px - cx) / Math.max(step, hw);
       const gx = Math.floor(px / step);
+      const vSkew = Math.sin(t * Math.PI * 2.0 + phase * 0.5) * 0.32;
       const ridgeWave = fluted
-        ? Math.sin(u * Math.PI * 3.0) * 0.34
-        : Math.sin(u * Math.PI * 2.2 + hash2D(gx, gy, seed) * 1.1) * 0.24;
+        ? Math.sin(u * Math.PI * 3.0 + phase + vSkew) * 0.34
+        : Math.sin(u * Math.PI * 2.2 + phase + hash2D(gx, gy, seed) * 1.15 + vSkew) * 0.24;
       const light = (1.0 - (u + 1) * 0.5) * 0.38 + ridgeWave + (hash2D(gx, gy, seed + 17) - 0.5) * 0.28;
       if (mossBase > 0 && t > 0.78 && hash2D(gx, Math.floor(py / step), seed + 53) < mossBase * (t - 0.78) * 4.5) {
         ctx.fillStyle = u < 0 ? 'rgb(44,58,28)' : 'rgb(30,42,20)';
@@ -627,7 +629,7 @@ function buildRedAlder(bare: boolean): THREE.CanvasTexture {
   const h = hi.height;
   const cx = w * 0.5;
 
-  paintBarkTrunk(ctx, cx, h * 0.34, h, 4 * SX, 10 * SX, ALDER_BARK, 4519, { flarePx: 4 * SX, swayAmp: 5 * SX });
+  paintBarkTrunk(ctx, cx, h * 0.34, h, 5 * SX, 12 * SX, ALDER_BARK, 4519, { flarePx: 4 * SX, swayAmp: 5 * SX });
 
   // Graceful ascending forked pale limbs
   const limbs: ReadonlyArray<readonly [number, number, number, number, number]> = [
