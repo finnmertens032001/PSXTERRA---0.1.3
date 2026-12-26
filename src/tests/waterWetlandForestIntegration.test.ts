@@ -250,7 +250,7 @@ describe('Water, wetland, shoreline & forest procedural integration fixes', () =
       spacingM: sizeM / (n - 1),
       minElev: 95,
       maxElev: 110,
-      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, riverDensity: 1.0 },
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true, riverDensity: 1.0 },
       rivers: [],
       existingLakes: [],
     });
@@ -262,7 +262,7 @@ describe('Water, wetland, shoreline & forest procedural integration fixes', () =
       spacingM: sizeM / (n - 1),
       minElev: 95,
       maxElev: 110,
-      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, riverDensity: 1.0 },
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true, riverDensity: 1.0 },
       rivers: [],
       existingLakes: [],
     });

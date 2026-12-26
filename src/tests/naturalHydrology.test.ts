@@ -5,8 +5,12 @@ import {
   BIOME_FOREST,
   BIOME_GRASS,
   DEFAULT_MAP_SLIDERS,
+  MAP_DATA_VERSION,
+  type GeneratedMapData,
+  type SavedMapMeta,
   type UserPondEdit,
 } from '../terrain/mapTypes';
+import { deserializeMapPayload, serializeMapPayload } from '../storage/mapStore';
 import { extractNaturalLakes } from '../terrain/naturalLakes';
 import { WATER_SDF_INF } from '../terrain/waterSdf';
 import { validateWater } from '../terrain/waterValidator';
@@ -208,7 +212,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       410,
       430,
-      { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true },
     );
 
     expect(res.lakes.length).toBeGreaterThanOrEqual(2);
@@ -284,7 +288,7 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       minElev: 485,
       maxElev: 515,
-      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true },
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true },
       rivers: [],
       existingLakes: [],
     });
@@ -338,7 +342,7 @@ describe('Automatic natural hydrology & water generation', () => {
     expect(withBoth.lakes.some((l) => l.editId === 'user-pond-1' && !l.isAuto)).toBe(true);
     expect(withBoth.lakes.some((l) => l.isAuto)).toBe(false);
 
-    // Turning autoRivers OFF disables auto lakes while keeping the manual pond intact
+    // Turning autoRivers & autoLakes OFF disables auto lakes while keeping the manual pond intact
     const manualOnly = buildRiversAndCarve(
       null,
       heights,
@@ -348,13 +352,204 @@ describe('Automatic natural hydrology & water generation', () => {
       spacingM,
       290,
       310,
-      { ...DEFAULT_MAP_SLIDERS, autoRivers: false },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: false },
       undefined,
       undefined,
       [manualPond],
     );
     expect(manualOnly.lakes.length).toBe(1);
     expect(manualOnly.lakes[0].editId).toBe('user-pond-1');
+  });
+
+  it('separates autoRivers from autoLakes and supports deleting/editing individual auto lakes via lakeOverrides', () => {
+    const aSize = 48;
+    const aSpan = 16000;
+    const rawDem = makeValleyWithBasins(aSize, aSpan, {
+      baseElev: 320,
+      slopeZ: -120,
+      valleyWidthM: 2800,
+      valleyDepthM: 120,
+    });
+    const analysis = buildFlowAnalysisFromGrid(rawDem, aSize, aSpan);
+    const g = 97;
+    const sizeM = 3200;
+    const spacingM = sizeM / (g - 1);
+    const heights = makeValleyWithBasins(g, sizeM, {
+      baseElev: 420,
+      slopeZ: 0,
+      valleyWidthM: 4000,
+      valleyDepthM: 1,
+      basins: [
+        { cx: -750, cz: -550, rx: 140, rz: 120, depthM: 1.0 },
+        { cx: 550, cz: -450, rx: 170, rz: 145, depthM: 2.6 },
+        { cx: 0, cz: 600, rx: 320, rz: 260, depthM: 6.5 },
+      ],
+    });
+    const biome = new Uint8Array(g * g).fill(BIOME_GRASS);
+
+    // 1. Rivers ON, Lakes OFF -> auto rivers only, zero auto lakes
+    const riversOnly = buildRiversAndCarve(
+      analysis,
+      heights,
+      biome,
+      g,
+      sizeM,
+      spacingM,
+      410,
+      430,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: false },
+    );
+    expect(riversOnly.rivers.length).toBeGreaterThan(0);
+    expect(riversOnly.lakes.length).toBe(0);
+
+    // 2. Rivers OFF, Lakes ON -> auto lakes only, zero auto rivers
+    const lakesOnly = buildRiversAndCarve(
+      null,
+      heights,
+      biome,
+      g,
+      sizeM,
+      spacingM,
+      410,
+      430,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: true },
+    );
+    expect(lakesOnly.rivers.length).toBe(0);
+    expect(lakesOnly.lakes.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Deleting one unwanted auto lake removes only that lake cleanly without changing sibling IDs
+    const victim = lakesOnly.lakes[0];
+    const survivorIds = lakesOnly.lakes.slice(1).map((l) => l.editId);
+    const afterDelete = buildRiversAndCarve(
+      null,
+      heights,
+      biome,
+      g,
+      sizeM,
+      spacingM,
+      410,
+      430,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: true },
+      undefined,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { [victim.editId]: { deleted: true } },
+    );
+    expect(afterDelete.lakes.some((l) => l.editId === victim.editId)).toBe(false);
+    for (const sid of survivorIds) {
+      expect(afterDelete.lakes.some((l) => l.editId === sid)).toBe(true);
+    }
+
+    // 4. Higher lakeMinSize + wetlandPools: false filters out shallow/tiny pools while keeping main lake
+    const majorOnly = buildRiversAndCarve(
+      null,
+      heights,
+      biome,
+      g,
+      sizeM,
+      spacingM,
+      410,
+      430,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: true, lakeMinSize: 2.5, wetlandPools: false },
+    );
+    expect(majorOnly.lakes.some((l) => l.waterKind === 'wetlandPool')).toBe(false);
+    expect(majorOnly.lakes.length).toBeLessThanOrEqual(lakesOnly.lakes.length);
+
+    // 5. Per-lake levelOffsetM and depthScale overrides customize surface & bed depth without affecting siblings
+    const tuned = buildRiversAndCarve(
+      null,
+      heights,
+      biome,
+      g,
+      sizeM,
+      spacingM,
+      410,
+      430,
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: true },
+      undefined,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { [victim.editId]: { levelOffsetM: -0.5, depthScale: 1.8 } },
+    );
+    const tunedLake = tuned.lakes.find((l) => l.editId === victim.editId);
+    expect(tunedLake).toBeDefined();
+    expect(tunedLake!.levelM).toBeCloseTo(victim.levelM - 0.5, 1);
+
+    // 6. Serialization round-trip preserves autoLakes params & lakeOverrides
+    const minMeta: SavedMapMeta = {
+      version: MAP_DATA_VERSION,
+      id: 'test-lake-overrides',
+      name: 'Lake Separation Test',
+      createdAt: 1,
+      params: { ...DEFAULT_MAP_SLIDERS, autoRivers: false, autoLakes: true, lakeMinSize: 1.4, lakeDepth: 1.25, lat: 47, lon: 10, mapSizeKm: 3 },
+      sizeM: 3200,
+      gridSize: g,
+      spacingM,
+      minElev: 410,
+      maxElev: 430,
+    };
+    const dummy4 = new Float32Array(4);
+    const dummyU8 = new Uint8Array(4);
+    const payloadData: GeneratedMapData = {
+      version: MAP_DATA_VERSION,
+      params: minMeta.params,
+      sizeM: 3200,
+      halfM: 1600,
+      gridSize: g,
+      spacingM,
+      minElev: 410,
+      maxElev: 430,
+      originalHeights: dummy4,
+      heights: dummy4,
+      waterDepth: dummy4,
+      activeWaterSurface: dummy4,
+      waterSdfSize: 2,
+      waterSdf: dummy4,
+      waterSdfLevel: dummy4,
+      biomeMask: dummyU8,
+      bankMask: dummyU8,
+      bankWeight: dummyU8,
+      colorTintSize: 2,
+      colorTintRgb: new Uint8Array(12),
+      rivers: [],
+      lakes: [],
+      waterEdits: [],
+      riverOverrides: {},
+      lakeOverrides: { [victim.editId]: { deleted: true } },
+      preview: {
+        gridSize: 2,
+        sizeM: 3200,
+        minElev: 410,
+        maxElev: 430,
+        heights: dummy4,
+        waterSurface: dummy4,
+        waterSdf: dummy4,
+        waterSdfLevel: dummy4,
+        biomeMask: dummyU8,
+        bankMask: dummyU8,
+        bankWeight: dummy4,
+        colorTintRgb: new Uint8Array(12),
+        rivers: [],
+        lakes: [],
+        editMetas: [],
+        seaLevelY: null,
+      },
+    };
+    const serialized = serializeMapPayload(minMeta, payloadData);
+    const roundTripped = deserializeMapPayload(JSON.stringify(serialized));
+    expect(roundTripped.data.params.autoRivers).toBe(false);
+    expect(roundTripped.data.params.autoLakes).toBe(true);
+    expect(roundTripped.data.params.lakeMinSize).toBe(1.4);
+    expect(roundTripped.data.params.lakeDepth).toBe(1.25);
+    expect(roundTripped.data.lakeOverrides?.[victim.editId]?.deleted).toBe(true);
   });
 
   it('is deterministic across repeated calls', () => {

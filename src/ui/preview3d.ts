@@ -63,6 +63,7 @@ export class Preview3D {
   };
   private selEditIds = new Set<string>();
   private selAutoRiverIds = new Set<number>();
+  private selAutoLakeIds = new Set<string>();
   private currentSizeM = 0;
   private currentGridSize = 0;
   private centerY = 0;
@@ -579,10 +580,15 @@ export class Preview3D {
     this.bakedTreesMesh = null;
   }
 
-  /** Instantly highlights all selected automatic rivers, user rivers, fill-lakes & ponds in 3D. */
-  setSelectedWater(editIds: ReadonlySet<string>, autoRiverIds: ReadonlySet<number>): void {
+  /** Instantly highlights all selected automatic rivers, auto lakes/ponds, user rivers, fill-lakes & ponds in 3D. */
+  setSelectedWater(
+    editIds: ReadonlySet<string>,
+    autoRiverIds: ReadonlySet<number>,
+    autoLakeIds: ReadonlySet<string> = new Set(),
+  ): void {
     this.selEditIds = new Set(editIds);
     this.selAutoRiverIds = new Set(autoRiverIds);
+    this.selAutoLakeIds = new Set(autoLakeIds);
     this.rebuildSelectionHighlight();
   }
 
@@ -596,7 +602,7 @@ export class Preview3D {
   private rebuildSelectionHighlight(): void {
     this.clearHighlightGroup();
     const preview = this.lastPreviewData;
-    if (!preview || (this.selEditIds.size === 0 && this.selAutoRiverIds.size === 0)) return;
+    if (!preview || (this.selEditIds.size === 0 && this.selAutoRiverIds.size === 0 && this.selAutoLakeIds.size === 0)) return;
 
     const half = preview.sizeM * 0.5;
     const minHalfW = Math.max(12, (preview.sizeM / Math.max(1, preview.gridSize - 1)) * 0.9);
@@ -645,7 +651,8 @@ export class Preview3D {
     }
 
     for (const lake of preview.lakes) {
-      if (!this.selEditIds.has(lake.editId)) continue;
+      const isSelLake = this.selEditIds.has(lake.editId) || (!!lake.isAuto && this.selAutoLakeIds.has(lake.editId));
+      if (!isSelLake) continue;
       if (lake.type === 'pond' && lake.outline.length >= 3) {
         const ring = lake.outline.map((p) => ({
           x: Math.max(-half, Math.min(half, p.x)),

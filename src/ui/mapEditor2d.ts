@@ -42,7 +42,7 @@ export type MapViewMode = 'relief' | 'biome';
 export interface MapEditor2DCallbacks {
   onAddEdit: (edit: UserWaterEdit) => void;
   onUpdateEdit: (edit: UserWaterEdit, pushUndo: boolean) => void;
-  onSelectionChange: (editIds: Set<string>, autoRiverIds: Set<number>) => void;
+  onSelectionChange: (editIds: Set<string>, autoRiverIds: Set<number>, autoLakeIds: Set<string>) => void;
   onDraftChange?: (info: { tool: MapEditorTool; count: number }) => void;
 }
 
@@ -152,11 +152,15 @@ export class MapEditor2D {
   private rivers: ReadonlyArray<MapRiverPath> = [];
   private lakes: ReadonlyArray<ComputedLakeMesh> = [];
   private editMetas = new Map<string, UserEditMeta>();
-  private lakeMaskCache = new Map<string, { canvas: HTMLCanvasElement; bounds: NonNullable<ComputedLakeMesh['maskBounds']> }>();
+  private lakeMaskCache = new Map<
+    string,
+    { canvas: HTMLCanvasElement; selCanvas: HTMLCanvasElement; bounds: NonNullable<ComputedLakeMesh['maskBounds']> }
+  >();
 
   private edits: ReadonlyArray<UserWaterEdit> = [];
   private selectedEditIds = new Set<string>();
   private selectedAutoRiverIds = new Set<number>();
+  private selectedAutoLakeIds = new Set<string>();
   private tool: MapEditorTool = 'select';
   private draftPoints: Vec2[] = [];
   private hoverWorld: Vec2 | null = null;
@@ -592,7 +596,7 @@ export class MapEditor2D {
     this.editMetas.clear();
     for (const m of editMetas) this.editMetas.set(m.id, m);
 
-    // Rebuild lightweight offscreen mask canvases for filled lakes
+    // Rebuild lightweight offscreen mask canvases for filled lakes (normal + amber highlight)
     this.lakeMaskCache.clear();
     for (const lake of lakes) {
       if (lake.type !== 'fillLake' || !lake.mask || !lake.maskBounds) continue;
@@ -600,10 +604,16 @@ export class MapEditor2D {
       const off = document.createElement('canvas');
       off.width = g;
       off.height = g;
+      const selOff = document.createElement('canvas');
+      selOff.width = g;
+      selOff.height = g;
       const octx = off.getContext('2d');
-      if (!octx) continue;
+      const sctx = selOff.getContext('2d');
+      if (!octx || !sctx) continue;
       const img = octx.createImageData(g, g);
+      const selImg = sctx.createImageData(g, g);
       const d = img.data;
+      const sd = selImg.data;
       const m = lake.mask;
       for (let i = 0; i < g * g; i++) {
         if (m[i] === 1) {
@@ -611,10 +621,15 @@ export class MapEditor2D {
           d[i * 4 + 1] = 152;
           d[i * 4 + 2] = 214;
           d[i * 4 + 3] = 165;
+          sd[i * 4] = 242;
+          sd[i * 4 + 1] = 207;
+          sd[i * 4 + 2] = 142;
+          sd[i * 4 + 3] = 195;
         }
       }
       octx.putImageData(img, 0, 0);
-      this.lakeMaskCache.set(lake.editId, { canvas: off, bounds: lake.maskBounds });
+      sctx.putImageData(selImg, 0, 0);
+      this.lakeMaskCache.set(lake.editId, { canvas: off, selCanvas: selOff, bounds: lake.maskBounds });
     }
     this.needsRender = true;
   }
@@ -623,10 +638,12 @@ export class MapEditor2D {
     edits: ReadonlyArray<UserWaterEdit>,
     selectedEditIds: ReadonlySet<string>,
     selectedAutoRiverIds: ReadonlySet<number>,
+    selectedAutoLakeIds: ReadonlySet<string> = new Set(),
   ): void {
     this.edits = edits;
     this.selectedEditIds = new Set(selectedEditIds);
     this.selectedAutoRiverIds = new Set(selectedAutoRiverIds);
+    this.selectedAutoLakeIds = new Set(selectedAutoLakeIds);
     this.needsRender = true;
   }
 
@@ -812,7 +829,7 @@ export class MapEditor2D {
   }
 
   private hitTestHandle(sx: number, sy: number): DragState | null {
-    if (this.selectedEditIds.size !== 1 || this.selectedAutoRiverIds.size > 0) return null;
+    if (this.selectedEditIds.size !== 1 || this.selectedAutoRiverIds.size > 0 || this.selectedAutoLakeIds.size > 0) return null;
     const onlyId = this.selectedEditIds.values().next().value;
     if (!onlyId) return null;
     const edit = this.edits.find((e) => e.id === onlyId);
@@ -904,13 +921,30 @@ export class MapEditor2D {
     return null;
   }
 
-  private collectInBox(a: Vec2, b: Vec2): { editIds: string[]; autoRiverIds: number[] } {
+  private hitTestAutoLake(wx: number, wz: number): string | null {
+    const pickTolM = 12 / Math.max(1e-5, this.pxPerM);
+    for (let i = this.lakes.length - 1; i >= 0; i--) {
+      const lake = this.lakes[i];
+      if (!lake.isAuto) continue;
+      if (lake.mask && lake.maskBounds && isPointInLakeMask(lake.mask, lake.maskBounds, wx, wz)) {
+        return lake.editId;
+      }
+      for (let j = 0; j < lake.outline.length; j++) {
+        const p = lake.outline[j];
+        if (Math.hypot(wx - p.x, wz - p.z) <= pickTolM) return lake.editId;
+      }
+    }
+    return null;
+  }
+
+  private collectInBox(a: Vec2, b: Vec2): { editIds: string[]; autoRiverIds: number[]; autoLakeIds: string[] } {
     const minX = Math.min(a.x, b.x);
     const maxX = Math.max(a.x, b.x);
     const minZ = Math.min(a.z, b.z);
     const maxZ = Math.max(a.z, b.z);
     const editIds = new Set<string>();
     const autoRiverIds = new Set<number>();
+    const autoLakeIds = new Set<string>();
 
     for (const r of this.rivers) {
       const pts = r.points;
@@ -924,6 +958,33 @@ export class MapEditor2D {
       if (!hit) continue;
       if (r.isUser && r.editId) editIds.add(r.editId);
       else if (!r.isUser) autoRiverIds.add(r.id);
+    }
+
+    for (const lake of this.lakes) {
+      if (!lake.isAuto) continue;
+      if (lake.mask && lake.maskBounds) {
+        const mb = lake.maskBounds;
+        if (
+          maxX < mb.minX ||
+          minX > mb.minX + mb.sizeM ||
+          maxZ < mb.minZ ||
+          minZ > mb.minZ + mb.sizeM
+        ) {
+          continue;
+        }
+        const x0 = clamp(Math.floor(((minX - mb.minX) / mb.sizeM) * (mb.gridSize - 1)), 0, mb.gridSize - 1);
+        const x1 = clamp(Math.ceil(((maxX - mb.minX) / mb.sizeM) * (mb.gridSize - 1)), 0, mb.gridSize - 1);
+        const z0 = clamp(Math.floor(((minZ - mb.minZ) / mb.sizeM) * (mb.gridSize - 1)), 0, mb.gridSize - 1);
+        const z1 = clamp(Math.ceil(((maxZ - mb.minZ) / mb.sizeM) * (mb.gridSize - 1)), 0, mb.gridSize - 1);
+        outerAuto: for (let z = z0; z <= z1; z++) {
+          for (let x = x0; x <= x1; x++) {
+            if (lake.mask[z * mb.gridSize + x] === 1) {
+              autoLakeIds.add(lake.editId);
+              break outerAuto;
+            }
+          }
+        }
+      }
     }
 
     for (const e of this.edits) {
@@ -976,7 +1037,7 @@ export class MapEditor2D {
       }
     }
 
-    return { editIds: [...editIds], autoRiverIds: [...autoRiverIds] };
+    return { editIds: [...editIds], autoRiverIds: [...autoRiverIds], autoLakeIds: [...autoLakeIds] };
   }
 
   private handlePointerDown(e: PointerEvent): void {
@@ -1013,15 +1074,20 @@ export class MapEditor2D {
       }
       const hitId = this.hitTestEdit(w.x, w.z);
       if (hitId) {
-        this.cb.onSelectionChange(new Set([hitId]), new Set());
+        this.cb.onSelectionChange(new Set([hitId]), new Set(), new Set());
         return;
       }
       const hitAuto = this.hitTestAutoRiver(w.x, w.z);
       if (hitAuto !== null) {
-        this.cb.onSelectionChange(new Set(), new Set([hitAuto]));
+        this.cb.onSelectionChange(new Set(), new Set([hitAuto]), new Set());
         return;
       }
-      this.cb.onSelectionChange(new Set(), new Set());
+      const hitAutoLake = this.hitTestAutoLake(w.x, w.z);
+      if (hitAutoLake !== null) {
+        this.cb.onSelectionChange(new Set(), new Set(), new Set([hitAutoLake]));
+        return;
+      }
+      this.cb.onSelectionChange(new Set(), new Set(), new Set());
       return;
     }
 
@@ -1149,24 +1215,34 @@ export class MapEditor2D {
         const found = this.collectInBox({ x: start.wx, z: start.wz }, { x: curr.wx, z: curr.wz });
         const nextEdits = new Set(this.selectedEditIds);
         const nextAuto = new Set(this.selectedAutoRiverIds);
+        const nextAutoLakes = new Set(this.selectedAutoLakeIds);
         for (const id of found.editIds) nextEdits.add(id);
         for (const rid of found.autoRiverIds) nextAuto.add(rid);
-        this.cb.onSelectionChange(nextEdits, nextAuto);
+        for (const lid of found.autoLakeIds) nextAutoLakes.add(lid);
+        this.cb.onSelectionChange(nextEdits, nextAuto, nextAutoLakes);
       } else {
         // Ctrl+click toggles the hit river/lake/pond in or out of selection
         const nextEdits = new Set(this.selectedEditIds);
         const nextAuto = new Set(this.selectedAutoRiverIds);
+        const nextAutoLakes = new Set(this.selectedAutoLakeIds);
         const hitId = this.hitTestEdit(start.wx, start.wz);
         if (hitId) {
           if (nextEdits.has(hitId)) nextEdits.delete(hitId);
           else nextEdits.add(hitId);
-          this.cb.onSelectionChange(nextEdits, nextAuto);
+          this.cb.onSelectionChange(nextEdits, nextAuto, nextAutoLakes);
         } else {
           const hitAuto = this.hitTestAutoRiver(start.wx, start.wz);
           if (hitAuto !== null) {
             if (nextAuto.has(hitAuto)) nextAuto.delete(hitAuto);
             else nextAuto.add(hitAuto);
-            this.cb.onSelectionChange(nextEdits, nextAuto);
+            this.cb.onSelectionChange(nextEdits, nextAuto, nextAutoLakes);
+          } else {
+            const hitAutoLake = this.hitTestAutoLake(start.wx, start.wz);
+            if (hitAutoLake !== null) {
+              if (nextAutoLakes.has(hitAutoLake)) nextAutoLakes.delete(hitAutoLake);
+              else nextAutoLakes.add(hitAutoLake);
+              this.cb.onSelectionChange(nextEdits, nextAuto, nextAutoLakes);
+            }
           }
         }
       }
@@ -1273,20 +1349,21 @@ export class MapEditor2D {
 
     // 2. Filled lake masks
     for (const lake of this.lakes) {
-      const isSel = this.selectedEditIds.has(lake.editId);
+      const isSel =
+        this.selectedEditIds.has(lake.editId) || (!!lake.isAuto && this.selectedAutoLakeIds.has(lake.editId));
       if (lake.type === 'fillLake') {
         const cached = this.lakeMaskCache.get(lake.editId);
         if (cached) {
           const mb = cached.bounds;
           const m0 = this.worldToScreen(mb.minX, mb.minZ);
           const m1 = this.worldToScreen(mb.minX + mb.sizeM, mb.minZ + mb.sizeM);
-          ctx.drawImage(cached.canvas, m0.sx, m0.sy, m1.sx - m0.sx, m1.sy - m0.sy);
+          ctx.drawImage(isSel ? cached.selCanvas : cached.canvas, m0.sx, m0.sy, m1.sx - m0.sx, m1.sy - m0.sy);
         }
         if (isSel && lake.outline.length > 0) {
           ctx.fillStyle = '#f2cf8e';
           for (const p of lake.outline) {
             const sp = this.worldToScreen(p.x, p.z);
-            ctx.fillRect(sp.sx - 1.5, sp.sy - 1.5, 3, 3);
+            ctx.fillRect(sp.sx - 2, sp.sy - 2, 4, 4);
           }
         }
         if (lake.overflowPoint && !lake.isAuto) {
@@ -1425,7 +1502,7 @@ export class MapEditor2D {
     }
 
     // 6. Selected edit draggable handles (shown when a single manual edit is selected)
-    if (this.selectedEditIds.size === 1 && this.selectedAutoRiverIds.size === 0) {
+    if (this.selectedEditIds.size === 1 && this.selectedAutoRiverIds.size === 0 && this.selectedAutoLakeIds.size === 0) {
       const onlyId = this.selectedEditIds.values().next().value;
       const sel = onlyId ? this.edits.find((e) => e.id === onlyId) : undefined;
       if (sel?.type === 'river') {

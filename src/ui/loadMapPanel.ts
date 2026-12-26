@@ -132,6 +132,14 @@ export class LoadMapPanel {
     const p = {
       ...oldData.params,
       autoRivers: (oldData.version ?? 0) >= 9 ? Boolean(oldData.params.autoRivers) : false,
+      autoLakes:
+        (oldData.version ?? 0) >= 9
+          ? Boolean(oldData.params.autoLakes ?? oldData.params.autoRivers)
+          : false,
+      lakeDensity: oldData.params.lakeDensity ?? oldData.params.riverDensity ?? 1.0,
+      lakeMinSize: oldData.params.lakeMinSize ?? 1.0,
+      lakeDepth: oldData.params.lakeDepth ?? 1.0,
+      wetlandPools: oldData.params.wetlandPools ?? true,
     };
     const downloaded = await downloadSquareArea(
       p.lat,
@@ -199,6 +207,7 @@ export class LoadMapPanel {
           sliders: p,
           waterEdits: oldData.waterEdits ?? [],
           riverOverrides: oldData.riverOverrides ?? {},
+          lakeOverrides: oldData.lakeOverrides ?? {},
         },
         [],
         'full',

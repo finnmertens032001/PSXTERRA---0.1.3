@@ -124,6 +124,15 @@ export async function loadMapFromDb(
           data.lakes = data.lakes ?? [];
           data.waterEdits = data.waterEdits ?? [];
           data.riverOverrides = data.riverOverrides ?? {};
+          data.lakeOverrides = data.lakeOverrides ?? {};
+          data.params = {
+            ...data.params,
+            autoLakes: data.params.autoLakes ?? data.params.autoRivers ?? false,
+            lakeDensity: data.params.lakeDensity ?? data.params.riverDensity ?? 1.0,
+            lakeMinSize: data.params.lakeMinSize ?? 1.0,
+            lakeDepth: data.params.lakeDepth ?? 1.0,
+            wetlandPools: data.params.wetlandPools ?? true,
+          };
           data.removedTreeIds = Array.isArray(data.removedTreeIds) ? data.removedTreeIds : [];
           if (torchState) {
             data.placedTorches = sanitizePlacedTorches(torchState.placedTorches);
@@ -435,6 +444,7 @@ interface ExportedMapFileV5 {
     lakes?: SerializedLake[];
     waterEdits?: GeneratedMapData['waterEdits'];
     riverOverrides?: GeneratedMapData['riverOverrides'];
+    lakeOverrides?: GeneratedMapData['lakeOverrides'];
     bakedTrees?: SerializedBakedTreeData;
     removedTreeIds?: number[];
     sunnyGlades?: BakedSunnyGladeSite[];
@@ -567,6 +577,7 @@ export function serializeMapPayload(meta: SavedMapMeta, data: GeneratedMapData):
       lakes: sLakes,
       waterEdits: data.waterEdits ?? [],
       riverOverrides: data.riverOverrides ?? {},
+      lakeOverrides: data.lakeOverrides ?? {},
       bakedTrees: serializeBakedTrees(data.bakedTrees),
       removedTreeIds: data.removedTreeIds ? data.removedTreeIds.slice() : [],
       sunnyGlades: data.sunnyGlades ? data.sunnyGlades.map((g) => ({ ...g })) : undefined,
@@ -667,6 +678,11 @@ export function deserializeMapPayload(text: string): { meta: SavedMapMeta; data:
       autoOcean: parsed.data.params.autoOcean ?? true,
       mainRiverWidthM: parsed.data.params.mainRiverWidthM ?? 400,
       matchRealWidth: parsed.data.params.matchRealWidth ?? true,
+      autoLakes: parsed.data.params.autoLakes ?? parsed.data.params.autoRivers ?? false,
+      lakeDensity: parsed.data.params.lakeDensity ?? parsed.data.params.riverDensity ?? 1.0,
+      lakeMinSize: parsed.data.params.lakeMinSize ?? 1.0,
+      lakeDepth: parsed.data.params.lakeDepth ?? 1.0,
+      wetlandPools: parsed.data.params.wetlandPools ?? true,
       snowMode: parsed.data.params.snowMode ?? 'auto',
       snowLineM: parsed.data.params.snowLineM ?? 1700,
     },
@@ -703,6 +719,7 @@ export function deserializeMapPayload(text: string): { meta: SavedMapMeta; data:
     lakes: deserializeLakes(parsed.data.lakes),
     waterEdits: parsed.data.waterEdits ?? [],
     riverOverrides: parsed.data.riverOverrides ?? {},
+    lakeOverrides: parsed.data.lakeOverrides ?? {},
     bakedTrees: deserializeBakedTrees(parsed.data.bakedTrees),
     removedTreeIds: Array.isArray(parsed.data.removedTreeIds) ? parsed.data.removedTreeIds : [],
     sunnyGlades: Array.isArray(parsed.data.sunnyGlades) ? parsed.data.sunnyGlades : undefined,

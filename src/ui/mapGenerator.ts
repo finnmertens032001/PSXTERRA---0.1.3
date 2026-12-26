@@ -20,6 +20,7 @@ import {
   MIN_MAP_SIZE_KM,
   type CoarseReliefData,
   type GeneratedMapData,
+  type LakeOverride,
   type MapGenerationParams,
   type MapPreviewData,
   type MapSliderParams,
@@ -81,6 +82,9 @@ export class MapGeneratorScreen {
   private readonly autoRiversToggle: HTMLInputElement;
   private readonly matchWidthChk: HTMLInputElement;
   private readonly riverCtrls: SliderControl[] = [];
+  private readonly autoLakesToggle: HTMLInputElement;
+  private readonly wetlandPoolsChk: HTMLInputElement;
+  private readonly lakeCtrls: SliderControl[] = [];
   private readonly snowModeButtons = new Map<SnowMode, HTMLButtonElement>();
   private readonly snowCtrl: SliderControl;
   private readonly startBtn: HTMLButtonElement;
@@ -109,10 +113,16 @@ export class MapGeneratorScreen {
     removedTreeIds?: number[];
   } | null = null;
   private waterEdits: UserWaterEdit[] = [];
-  private undoStack: Array<{ waterEdits: UserWaterEdit[]; riverOverrides: Record<number, RiverClassOverride> }> = [];
+  private undoStack: Array<{
+    waterEdits: UserWaterEdit[];
+    riverOverrides: Record<number, RiverClassOverride>;
+    lakeOverrides: Record<string, LakeOverride>;
+  }> = [];
   private selectedEditIds = new Set<string>();
   private selectedAutoRiverIds = new Set<number>();
+  private selectedAutoLakeIds = new Set<string>();
   private riverOverrides: Record<number, RiverClassOverride> = {};
+  private lakeOverrides: Record<string, LakeOverride> = {};
   private editMetas: UserEditMeta[] = [];
   private activeTool: MapEditorTool = 'select';
   private viewMode: MapViewMode = 'relief';
@@ -479,12 +489,12 @@ export class MapGeneratorScreen {
       return `${v.toFixed(2)}×`;
     });
 
-    // Rivers, lakes & banks divider + Natural Water toggle (default OFF)
+    // Natural Rivers section (default OFF, decoupled from Lakes & Ponds)
     const rHeadRow = document.createElement('div');
     rHeadRow.className = 'mt-1 flex items-center justify-between border-t aq-divider pt-2.5';
     const rHead = document.createElement('span');
     rHead.className = 'aq-section-label';
-    rHead.textContent = 'Natural Water';
+    rHead.textContent = 'Natural Rivers';
     const autoWrap = document.createElement('label');
     autoWrap.className = 'aq-ink-label flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold';
     this.autoRiversToggle = document.createElement('input');
@@ -492,7 +502,7 @@ export class MapGeneratorScreen {
     this.autoRiversToggle.checked = this.sliders.autoRivers;
     this.autoRiversToggle.className = 'aq-checkbox';
     const autoTxt = document.createElement('span');
-    autoTxt.textContent = 'Auto rivers & lakes';
+    autoTxt.textContent = 'Auto rivers';
     autoWrap.append(this.autoRiversToggle, autoTxt);
     rHeadRow.append(rHead, autoWrap);
     scrollWrap.appendChild(rHeadRow);
@@ -565,6 +575,77 @@ export class MapGeneratorScreen {
       }),
     );
     syncAutoRiverState();
+
+    // Dedicated Lakes & Ponds optimization section (independent toggle & controls)
+    const lHeadRow = document.createElement('div');
+    lHeadRow.className = 'mt-1 flex items-center justify-between border-t aq-divider pt-2.5';
+    const lHead = document.createElement('span');
+    lHead.className = 'aq-section-label';
+    lHead.textContent = 'Lakes & Ponds';
+    const autoLakeWrap = document.createElement('label');
+    autoLakeWrap.className = 'aq-ink-label flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold';
+    this.autoLakesToggle = document.createElement('input');
+    this.autoLakesToggle.type = 'checkbox';
+    this.autoLakesToggle.checked = this.sliders.autoLakes;
+    this.autoLakesToggle.className = 'aq-checkbox';
+    const autoLakeTxt = document.createElement('span');
+    autoLakeTxt.textContent = 'Auto lakes & ponds';
+    autoLakeWrap.append(this.autoLakesToggle, autoLakeTxt);
+    lHeadRow.append(lHead, autoLakeWrap);
+    scrollWrap.appendChild(lHeadRow);
+
+    const wetlandRow = document.createElement('label');
+    wetlandRow.className = 'aq-ink-label flex cursor-pointer items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em]';
+    const wetlandLbl = document.createElement('span');
+    wetlandLbl.textContent = 'Wetland Pools';
+    const wetlandChk = document.createElement('input');
+    wetlandChk.type = 'checkbox';
+    wetlandChk.checked = this.sliders.wetlandPools;
+    wetlandChk.className = 'aq-checkbox';
+    this.wetlandPoolsChk = wetlandChk;
+    wetlandChk.addEventListener('change', () => {
+      this.sliders.wetlandPools = wetlandChk.checked;
+      this.requestLivePreview();
+    });
+    wetlandRow.append(wetlandLbl, wetlandChk);
+    scrollWrap.appendChild(wetlandRow);
+
+    const syncAutoLakeState = () => {
+      const on = this.sliders.autoLakes;
+      this.wetlandPoolsChk.disabled = !on;
+      wetlandRow.classList.toggle('opacity-40', !on);
+      wetlandRow.classList.toggle('cursor-not-allowed', !on);
+      for (const ctrl of this.lakeCtrls) {
+        ctrl.input.disabled = !on;
+        const wrap = ctrl.input.parentElement;
+        if (wrap) wrap.classList.toggle('opacity-40', !on);
+      }
+    };
+
+    this.autoLakesToggle.addEventListener('change', () => {
+      this.sliders.autoLakes = this.autoLakesToggle.checked;
+      syncAutoLakeState();
+      this.requestLivePreview();
+    });
+
+    this.lakeCtrls.push(
+      this.makeSlider(scrollWrap, 'Lake Density', 0, 2.0, 0.05, this.sliders.lakeDensity, (v) => {
+        this.sliders.lakeDensity = v;
+        this.requestLivePreview();
+        return v <= 0.02 ? 'OFF' : `${v.toFixed(2)}×`;
+      }, 'Controls max auto lakes & depression sensitivity'),
+      this.makeSlider(scrollWrap, 'Min Basin Size', 0.25, 3.0, 0.05, this.sliders.lakeMinSize, (v) => {
+        this.sliders.lakeMinSize = v;
+        this.requestLivePreview();
+        return `${v.toFixed(2)}×`;
+      }, 'Increase to filter out tiny ponds and keep only major lakes'),
+      this.makeSlider(scrollWrap, 'Lake Depth', 0.25, 2.5, 0.05, this.sliders.lakeDepth, (v) => {
+        this.sliders.lakeDepth = v;
+        this.requestLivePreview();
+        return `${v.toFixed(2)}×`;
+      }, 'Depth scale for auto-discovered lakes & ponds'),
+    );
+    syncAutoLakeState();
 
     this.makeSlider(scrollWrap, 'Beach Width', 0, 3.0, 0.05, this.sliders.beachWidth, (v) => {
       this.sliders.beachWidth = v;
@@ -724,7 +805,7 @@ export class MapGeneratorScreen {
         if (this.draftCount > 0) {
           this.editor2d?.cancelDraft();
         } else if (this.getSelectionCount() > 0) {
-          this.handleSelectionChange(new Set(), new Set());
+          this.handleSelectionChange(new Set(), new Set(), new Set());
         } else {
           this.setTool('select');
         }
@@ -803,7 +884,7 @@ export class MapGeneratorScreen {
   }
 
   private getSelectionCount(): number {
-    return this.selectedEditIds.size + this.selectedAutoRiverIds.size;
+    return this.selectedEditIds.size + this.selectedAutoRiverIds.size + this.selectedAutoLakeIds.size;
   }
 
   private cloneEdits(list: ReadonlyArray<UserWaterEdit>): UserWaterEdit[] {
@@ -822,18 +903,27 @@ export class MapGeneratorScreen {
     return out;
   }
 
+  private cloneLakeOverrides(ov: Record<string, LakeOverride>): Record<string, LakeOverride> {
+    const out: Record<string, LakeOverride> = {};
+    for (const [k, v] of Object.entries(ov)) {
+      out[k] = { ...v };
+    }
+    return out;
+  }
+
   private pushUndoSnapshot(): void {
     this.undoStack.push({
       waterEdits: this.cloneEdits(this.waterEdits),
       riverOverrides: this.cloneOverrides(this.riverOverrides),
+      lakeOverrides: this.cloneLakeOverrides(this.lakeOverrides),
     });
     if (this.undoStack.length > 40) this.undoStack.shift();
     this.updateToolButtons();
   }
 
   private syncSelection(): void {
-    this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds);
-    this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds);
+    this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
+    this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
     this.updateToolButtons();
     this.renderInspector();
   }
@@ -843,6 +933,7 @@ export class MapGeneratorScreen {
     this.waterEdits = [...this.waterEdits, edit];
     this.selectedEditIds = new Set([edit.id]);
     this.selectedAutoRiverIds = new Set();
+    this.selectedAutoLakeIds = new Set();
     this.setTool('select');
     this.syncSelection();
     this.requestLivePreview();
@@ -851,25 +942,34 @@ export class MapGeneratorScreen {
   private handleUpdateEdit(edit: UserWaterEdit, pushUndo: boolean): void {
     if (pushUndo) this.pushUndoSnapshot();
     this.waterEdits = this.waterEdits.map((e) => (e.id === edit.id ? edit : e));
-    this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds);
+    this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
     this.requestLivePreview();
   }
 
-  private handleSelectionChange(editIds: Set<string>, autoRiverIds: Set<number>): void {
+  private handleSelectionChange(
+    editIds: Set<string>,
+    autoRiverIds: Set<number>,
+    autoLakeIds: Set<string> = new Set(),
+  ): void {
     this.selectedEditIds = editIds;
     this.selectedAutoRiverIds = autoRiverIds;
+    this.selectedAutoLakeIds = autoLakeIds;
     this.syncSelection();
   }
 
   private handleSelectAll(): void {
     const editIds = new Set(this.waterEdits.map((e) => e.id));
     const autoRiverIds = new Set<number>();
+    const autoLakeIds = new Set<string>();
     if (this.lastPreview) {
       for (const r of this.lastPreview.rivers) {
         if (!r.isUser) autoRiverIds.add(r.id);
       }
+      for (const l of this.lastPreview.lakes) {
+        if (l.isAuto) autoLakeIds.add(l.editId);
+      }
     }
-    this.handleSelectionChange(editIds, autoRiverIds);
+    this.handleSelectionChange(editIds, autoRiverIds, autoLakeIds);
   }
 
   private handleUndo(): void {
@@ -877,9 +977,13 @@ export class MapGeneratorScreen {
     const snap = this.undoStack.pop()!;
     this.waterEdits = snap.waterEdits;
     this.riverOverrides = snap.riverOverrides;
+    this.lakeOverrides = snap.lakeOverrides;
     const validEdits = new Set(this.waterEdits.map((e) => e.id));
     for (const id of [...this.selectedEditIds]) {
       if (!validEdits.has(id)) this.selectedEditIds.delete(id);
+    }
+    for (const lid of [...this.selectedAutoLakeIds]) {
+      if (this.lakeOverrides[lid]?.deleted) this.selectedAutoLakeIds.delete(lid);
     }
     this.syncSelection();
     this.requestLivePreview();
@@ -898,8 +1002,16 @@ export class MapGeneratorScreen {
       }
       this.riverOverrides = nextOv;
     }
+    if (this.selectedAutoLakeIds.size > 0) {
+      const nextLakeOv = this.cloneLakeOverrides(this.lakeOverrides);
+      for (const lid of this.selectedAutoLakeIds) {
+        nextLakeOv[lid] = { ...nextLakeOv[lid], deleted: true };
+      }
+      this.lakeOverrides = nextLakeOv;
+    }
     this.selectedEditIds = new Set();
     this.selectedAutoRiverIds = new Set();
+    this.selectedAutoLakeIds = new Set();
     this.syncSelection();
     this.requestLivePreview();
   }
@@ -956,6 +1068,17 @@ export class MapGeneratorScreen {
     this.requestLivePreview();
   }
 
+  private applyAutoLakeOverride(patch: Partial<LakeOverride>, pushUndo: boolean): void {
+    if (this.selectedAutoLakeIds.size === 0) return;
+    if (pushUndo) this.pushUndoSnapshot();
+    const nextOv = this.cloneLakeOverrides(this.lakeOverrides);
+    for (const lid of this.selectedAutoLakeIds) {
+      nextOv[lid] = { ...nextOv[lid], ...patch };
+    }
+    this.lakeOverrides = nextOv;
+    this.requestLivePreview();
+  }
+
   private renderInspector(): void {
     const selCount = this.getSelectionCount();
     const sel =
@@ -965,6 +1088,10 @@ export class MapGeneratorScreen {
     const autoRiver =
       selCount === 1 && this.selectedAutoRiverIds.size === 1 && this.lastPreview
         ? this.lastPreview.rivers.find((r) => !r.isUser && r.id === this.selectedAutoRiverIds.values().next().value) ?? null
+        : null;
+    const autoLake =
+      selCount === 1 && this.selectedAutoLakeIds.size === 1 && this.lastPreview
+        ? this.lastPreview.lakes.find((l) => !!l.isAuto && l.editId === this.selectedAutoLakeIds.values().next().value) ?? null
         : null;
 
     if (selCount === 0) {
@@ -1040,10 +1167,11 @@ export class MapGeneratorScreen {
       const lakeEditCount = selectedEdits.filter((e) => e.type === 'pond' || e.type === 'fillLake').length;
       const pondCount = selectedEdits.filter((e) => e.type === 'pond').length;
       const totalRivers = this.selectedAutoRiverIds.size + riverEditCount;
+      const totalLakes = this.selectedAutoLakeIds.size + lakeEditCount;
 
       const parts: string[] = [];
       if (totalRivers > 0) parts.push(`${totalRivers} river${totalRivers === 1 ? '' : 's'}`);
-      if (lakeEditCount > 0) parts.push(`${lakeEditCount} lake${lakeEditCount === 1 ? '' : 's'}`);
+      if (totalLakes > 0) parts.push(`${totalLakes} lake${totalLakes === 1 ? '' : 's'}`);
       title.textContent = `${selCount} selected${parts.length ? ` (${parts.join(', ')})` : ''}`;
       this.inspectorEl.appendChild(title);
 
@@ -1058,12 +1186,67 @@ export class MapGeneratorScreen {
           this.applyBulkDepth(v, first);
         });
       }
+      if (this.selectedAutoLakeIds.size > 0 && totalRivers === 0 && pondCount === 0) {
+        addInlineSlider('Depth', 0.25, 2.5, 0.05, 1.0, (v) => `${v.toFixed(2)}×`, (v, first) => {
+          this.applyAutoLakeOverride({ depthScale: v }, first);
+        });
+      }
       const clrBtn = createAqButton('Clear', {
         variant: 'silver',
         size: 'xs',
-        onClick: () => this.handleSelectionChange(new Set(), new Set()),
+        onClick: () => this.handleSelectionChange(new Set(), new Set(), new Set()),
       });
       this.inspectorEl.appendChild(clrBtn);
+      return;
+    }
+
+    if (autoLake) {
+      const ov = this.lakeOverrides[autoLake.editId] ?? {};
+      const kindLabel =
+        autoLake.waterKind === 'wetlandPool'
+          ? 'Auto Wetland Pool'
+          : autoLake.waterKind === 'pond'
+            ? 'Auto Pond'
+            : 'Auto Lake';
+      title.textContent = `1 selected · ${kindLabel}`;
+      this.inspectorEl.appendChild(title);
+      addInlineSlider(
+        'Level Adj',
+        -8,
+        8,
+        0.5,
+        ov.levelOffsetM ?? 0,
+        (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}m`,
+        (v, first) => {
+          this.applyAutoLakeOverride({ levelOffsetM: v }, first);
+        },
+      );
+      addInlineSlider(
+        'Depth',
+        0.25,
+        2.5,
+        0.05,
+        ov.depthScale ?? 1.0,
+        (v) => `${v.toFixed(2)}×`,
+        (v, first) => {
+          this.applyAutoLakeOverride({ depthScale: v }, first);
+        },
+      );
+      addBadge(`${autoLake.levelM.toFixed(1)} m level`, 'info');
+      if (this.lakeOverrides[autoLake.editId]) {
+        const rst = createAqButton('Auto', {
+          variant: 'silver',
+          size: 'xs',
+          onClick: () => {
+            this.pushUndoSnapshot();
+            const next = this.cloneLakeOverrides(this.lakeOverrides);
+            delete next[autoLake.editId];
+            this.lakeOverrides = next;
+            this.requestLivePreview();
+          },
+        });
+        this.inspectorEl.appendChild(rst);
+      }
       return;
     }
 
@@ -1259,6 +1442,7 @@ export class MapGeneratorScreen {
       sliders: { ...this.sliders },
       waterEdits: this.cloneEdits(this.waterEdits),
       riverOverrides: { ...this.riverOverrides },
+      lakeOverrides: this.cloneLakeOverrides(this.lakeOverrides),
     };
     this.worker.postMessage(req);
   }
@@ -1439,7 +1623,9 @@ export class MapGeneratorScreen {
       this.undoStack = [];
       this.selectedEditIds = new Set();
       this.selectedAutoRiverIds = new Set();
+      this.selectedAutoLakeIds = new Set();
       this.riverOverrides = {};
+      this.lakeOverrides = {};
       this.editMetas = res.preview.editMetas ?? [];
       this.lastPreview = res.preview;
       this.lastBakedPreview = null;
@@ -1470,10 +1656,10 @@ export class MapGeneratorScreen {
       this.syncSnowControls();
       const snowCfg = this.getSnowPreviewConfig();
       this.preview?.applyPreviewData(res.preview, this.currentLat, treeLineM, snowCfg);
-      this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds);
+      this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       if (this.coarseRelief) this.editor2d?.setRelief(this.coarseRelief, this.mapSizeKm * 1000);
       this.editor2d?.setBiomePreview(res.preview, this.currentLat, treeLineM, snowCfg);
-      this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds);
+      this.editor2d?.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       this.editor2d?.setComputedWater(res.preview.rivers, res.preview.lakes ?? [], this.editMetas);
       this.syncOceanStatus();
       this.setTool('select');
@@ -1526,6 +1712,7 @@ export class MapGeneratorScreen {
           sliders: { ...this.sliders },
           waterEdits: this.cloneEdits(this.waterEdits),
           riverOverrides: { ...this.riverOverrides },
+          lakeOverrides: this.cloneLakeOverrides(this.lakeOverrides),
         };
         w.postMessage(req);
       });
@@ -1687,7 +1874,7 @@ export class MapGeneratorScreen {
       this.editor2d = new MapEditor2D(this.editor2dHost, {
         onAddEdit: (edit) => this.handleAddEdit(edit),
         onUpdateEdit: (edit, pushUndo) => this.handleUpdateEdit(edit, pushUndo),
-        onSelectionChange: (editIds, autoRiverIds) => this.handleSelectionChange(editIds, autoRiverIds),
+        onSelectionChange: (editIds, autoRiverIds, autoLakeIds) => this.handleSelectionChange(editIds, autoRiverIds, autoLakeIds),
         onDraftChange: ({ count }) => {
           this.draftCount = count;
           this.updateToolButtons();
@@ -1696,8 +1883,8 @@ export class MapGeneratorScreen {
       this.editor2d.setTool(this.activeTool);
       this.editor2d.setViewMode(this.viewMode);
       if (this.coarseRelief) this.editor2d.setRelief(this.coarseRelief, this.mapSizeKm * 1000);
-      this.editor2d.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds);
-      this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds);
+      this.editor2d.setState(this.waterEdits, this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
+      this.preview?.setSelectedWater(this.selectedEditIds, this.selectedAutoRiverIds, this.selectedAutoLakeIds);
       if (this.lastPreview) {
         this.editor2d.setBiomePreview(this.lastPreview, this.currentLat, treeLineM, snowCfg);
         this.editor2d.setComputedWater(this.lastPreview.rivers, this.lastPreview.lakes ?? [], this.editMetas);

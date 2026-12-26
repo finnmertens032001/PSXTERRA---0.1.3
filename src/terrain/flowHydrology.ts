@@ -26,6 +26,7 @@ import {
   BANK_SANDY_MUD,
   BIOME_SAND,
   type ComputedLakeMesh,
+  type LakeOverride,
   type MapRiverPath,
   type MapSliderParams,
   type RiverClass,
@@ -1085,6 +1086,7 @@ export function buildRiversAndCarve(
     sandyMudBeachMaskSize?: number;
     lat?: number;
   },
+  lakeOverrides?: Record<string, LakeOverride>,
 ): RiverCarveResult {
   const total = gridSize * gridSize;
   const half = sizeM * 0.5;
@@ -1170,7 +1172,7 @@ export function buildRiversAndCarve(
     if (precomputedLakes) {
       lakes.length = 0;
       lakes.push(...precomputedLakes);
-    } else if (sliders.autoRivers && sliders.riverDensity > 0.02) {
+    } else if (sliders.autoLakes && (sliders.lakeDensity ?? 1.0) > 0.02) {
       const autoLakes = extractNaturalLakes({
         analysis,
         baseHeights: heights,
@@ -1182,6 +1184,7 @@ export function buildRiversAndCarve(
         sliders,
         rivers,
         existingLakes: lakes,
+        lakeOverrides,
       });
       for (const al of autoLakes) lakes.push(al);
     }
@@ -1725,6 +1728,8 @@ export function buildRiversAndCarve(
       gridSize,
       sizeM,
       spacingM,
+      sliders.lakeDepth ?? 1.0,
+      lakeOverrides,
     );
   }
 

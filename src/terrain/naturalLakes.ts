@@ -12,6 +12,7 @@ import type { FlowAnalysis } from './flowHydrology';
 import { sampleHeightfieldWorld, transformElevWithSliders } from './heightfield';
 import type {
   ComputedLakeMesh,
+  LakeOverride,
   MapRiverPath,
   MapSliderParams,
   Vec2,
@@ -341,11 +342,13 @@ export interface ExtractNaturalLakesInput {
   sliders: MapSliderParams;
   rivers: ReadonlyArray<MapRiverPath>;
   existingLakes: ReadonlyArray<ComputedLakeMesh>;
+  lakeOverrides?: Record<string, LakeOverride>;
 }
 
 interface CandidateLake {
   cells: number[];
   levelM: number;
+  minBedM: number;
   areaM2: number;
   maxDepthM: number;
   avgSlopeDeg: number;
@@ -373,13 +376,17 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
     sliders,
     rivers,
     existingLakes,
+    lakeOverrides,
   } = input;
 
-  if (!sliders.autoRivers || sliders.riverDensity <= 0.02) return [];
+  const lakeDensity = sliders.lakeDensity ?? 1.0;
+  if (!sliders.autoLakes || lakeDensity <= 0.02) return [];
   if (gridSize < 16 || sizeM < 120) return [];
 
-  const densityNorm = clamp(sliders.riverDensity, 0.05, 2.0);
-  const maxTotalLakes = clamp(Math.round(6 + densityNorm * 5), 2, 16);
+  const densityNorm = clamp(lakeDensity, 0.05, 2.0);
+  const minSizeNorm = clamp(sliders.lakeMinSize ?? 1.0, 0.25, 3.0);
+  const includeWetlandPools = sliders.wetlandPools !== false;
+  const maxTotalLakes = clamp(Math.round(5 + densityNorm * 5.5), 2, 18);
   const halfM = sizeM * 0.5;
   const cellAreaM2 = spacingM * spacingM;
 
@@ -418,11 +425,11 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
   const visited = new Uint8Array(totalW);
   const queue = new Int32Array(totalW);
 
-  // Relax depression thresholds slightly when riverDensity is higher
-  const minWetPoolDepthM = clamp(0.62 - densityNorm * 0.12, 0.36, 0.58);
-  const minPondDepthM = clamp(1.05 - densityNorm * 0.22, 0.62, 0.98);
-  const minCellsWet = Math.max(3, Math.ceil(450 / workCellAreaM2));
-  const minCellsPond = Math.max(3, Math.ceil(750 / workCellAreaM2));
+  // Relax depression thresholds when lakeDensity is higher, raise when lakeMinSize is higher
+  const minWetPoolDepthM = clamp(0.62 - densityNorm * 0.12 + (minSizeNorm - 1) * 0.08, 0.34, 0.85);
+  const minPondDepthM = clamp(1.05 - densityNorm * 0.22 + (minSizeNorm - 1) * 0.24, 0.55, 1.8);
+  const minCellsWet = Math.max(3, Math.ceil((450 * minSizeNorm) / workCellAreaM2));
+  const minCellsPond = Math.max(3, Math.ceil((750 * minSizeNorm) / workCellAreaM2));
 
   // Optional coarse basin wetness boost from FlowAnalysis
   const hasAnalysis = !!analysis && analysis.size >= 8;
@@ -513,7 +520,7 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
 
     // Classify by genuine depression morphology
     let waterKind: 'lake' | 'pond' | 'wetlandPool';
-    if (avgSlopeDeg <= 5.8 && maxDep >= minWetPoolDepthM && maxDep < 2.2 && areaM2 <= 220000 && count >= minCellsWet) {
+    if (includeWetlandPools && avgSlopeDeg <= 5.8 && maxDep >= minWetPoolDepthM && maxDep < 2.2 && areaM2 <= 220000 && count >= minCellsWet) {
       waterKind = 'wetlandPool';
     } else if (maxDep >= minPondDepthM && count >= minCellsPond) {
       waterKind = areaM2 >= 36000 || maxDep >= 3.2 ? 'lake' : 'pond';
@@ -586,7 +593,7 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
 
     if (targetCells.length === 0) continue;
     const fineAreaM2 = targetCells.length * cellAreaM2;
-    const minReqAreaM2 = waterKind === 'wetlandPool' ? 420 : 680;
+    const minReqAreaM2 = (waterKind === 'wetlandPool' ? 420 : 680) * minSizeNorm;
     if (fineAreaM2 < minReqAreaM2) continue;
 
     // Never duplicate a manual lake/pond or sit squarely inside an active river channel
@@ -601,9 +608,16 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
     const score =
       (maxDep * 1.6 + Math.sqrt(fineAreaM2) * 0.035) * flatBonus * drainBonus * lowBonus;
 
+    let minCellBedM = Infinity;
+    for (let i = 0; i < targetCells.length; i++) {
+      const h = baseHeights[targetCells[i]];
+      if (h < minCellBedM) minCellBedM = h;
+    }
+
     candidates.push({
       cells: targetCells,
       levelM,
+      minBedM: Number.isFinite(minCellBedM) ? minCellBedM : minRawH,
       areaM2: fineAreaM2,
       maxDepthM: maxDep,
       avgSlopeDeg,
@@ -789,7 +803,8 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
       }
 
       const areaM2 = fineCells.length * cellAreaM2;
-      if (fineCells.length < 4 || areaM2 < 2400 || fineMaxDep < 0.55) continue;
+      const minCoarseAreaM2 = 2400 * minSizeNorm;
+      if (fineCells.length < 4 || areaM2 < minCoarseAreaM2 || fineMaxDep < 0.55) continue;
       if (overlapExisting > fineCells.length * 0.12) continue;
 
       // Skip if an inner-grid candidate already covers the same basin centroid closely
@@ -803,6 +818,7 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
       candidates.push({
         cells: fineCells,
         levelM,
+        minBedM: minBedH,
         areaM2,
         maxDepthM: Math.min(maxDep, fineMaxDep),
         avgSlopeDeg,
@@ -821,30 +837,44 @@ export function extractNaturalLakes(input: ExtractNaturalLakesInput): ComputedLa
   candidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.seedKey - b.seedKey));
 
   const accepted: ComputedLakeMesh[] = [];
-  for (let i = 0; i < candidates.length && accepted.length < maxTotalLakes; i++) {
+  const chosenCentroids: Array<{ cx: number; cz: number; halfSpan: number }> = [];
+  for (let i = 0; i < candidates.length && chosenCentroids.length < maxTotalLakes; i++) {
     const c = candidates[i];
+    const editId = `auto-lake-${c.seedKey}`;
+    const ov = lakeOverrides?.[editId];
+
     // Keep natural spacing between separate standing water bodies (no clustered artifacts)
     const minSepM = Math.max(24, Math.sqrt(c.areaM2 / Math.PI) * 0.6);
     let tooClose = false;
-    for (let j = 0; j < accepted.length; j++) {
-      const mb = accepted[j].maskBounds;
-      if (!mb) continue;
-      const acx = mb.minX + mb.sizeM * 0.5;
-      const acz = mb.minZ + mb.sizeM * 0.5;
-      if (Math.hypot(c.cx - acx, c.cz - acz) < Math.max(minSepM, mb.sizeM * 0.32)) {
+    for (let j = 0; j < chosenCentroids.length; j++) {
+      const ch = chosenCentroids[j];
+      if (Math.hypot(c.cx - ch.cx, c.cz - ch.cz) < Math.max(minSepM, ch.halfSpan)) {
         tooClose = true;
         break;
       }
     }
     if (tooClose) continue;
 
-    const packed = buildCompactSquareMask(c.cells, gridSize, sizeM, halfM, spacingM, c.levelM, baseHeights);
+    // Reserve deterministic slot and spacing before checking deleted override so deleting
+    // one lake reduces the lake count without causing a capped/suppressed lake to pop in.
+    chosenCentroids.push({ cx: c.cx, cz: c.cz, halfSpan: Math.sqrt(c.areaM2 / Math.PI) * 0.65 });
+    if (ov?.deleted) continue;
+
+    const levelOffsetM = ov?.levelOffsetM ?? 0;
+    const effectiveLevelM = Math.max(c.minBedM + 0.35, c.levelM + levelOffsetM);
+    let maskCells = c.cells;
+    if (levelOffsetM < -0.01) {
+      const filtered = c.cells.filter((idx) => baseHeights[idx] < effectiveLevelM);
+      if (filtered.length >= 3) maskCells = filtered;
+    }
+
+    const packed = buildCompactSquareMask(maskCells, gridSize, sizeM, halfM, spacingM, effectiveLevelM, baseHeights);
     accepted.push({
-      editId: `auto-lake-${c.seedKey}`,
+      editId,
       type: 'fillLake',
       isAuto: true,
       waterKind: c.waterKind,
-      levelM: c.levelM,
+      levelM: effectiveLevelM,
       outline: packed.outline,
       maskBounds: packed.maskBounds,
       mask: packed.mask,

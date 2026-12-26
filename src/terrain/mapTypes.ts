@@ -81,6 +81,14 @@ export interface RiverClassOverride {
   deleted?: boolean;
 }
 
+export interface LakeOverride {
+  deleted?: boolean;
+  /** Adjustment to auto water surface level in metres (clamped above basin floor). */
+  levelOffsetM?: number;
+  /** Multiplier for carved lake/pond bed depth (default 1.0). */
+  depthScale?: number;
+}
+
 export interface MapSliderParams {
   seaLevelEnabled: boolean;
   seaLevelOffsetM: number;
@@ -95,6 +103,11 @@ export interface MapSliderParams {
   riverDepth: number;
   erosionStrength: number;
   meandering: number;
+  autoLakes: boolean;
+  lakeDensity: number;
+  lakeMinSize: number;
+  lakeDepth: number;
+  wetlandPools: boolean;
   beachWidth: number;
   snowMode: SnowMode;
   snowLineM: number;
@@ -122,6 +135,11 @@ export const DEFAULT_MAP_SLIDERS: MapSliderParams = {
   riverDepth: 1.0,
   erosionStrength: 1.0,
   meandering: 1.0,
+  autoLakes: false,
+  lakeDensity: 1.0,
+  lakeMinSize: 1.0,
+  lakeDepth: 1.0,
+  wetlandPools: true,
   beachWidth: 1.0,
   snowMode: 'auto',
   snowLineM: 1700,
@@ -449,6 +467,7 @@ export interface GeneratedMapData {
   lakes: ComputedLakeMesh[];
   waterEdits: UserWaterEdit[];
   riverOverrides?: Record<number, RiverClassOverride>;
+  lakeOverrides?: Record<string, LakeOverride>;
   /** Deterministically baked trees stored compactly per 64 m cell. */
   bakedTrees?: BakedTreeData;
   /** Stable IDs of removed (e.g. chopped) trees persisted with the map save. */

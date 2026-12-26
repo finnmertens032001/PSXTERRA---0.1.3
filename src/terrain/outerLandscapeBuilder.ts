@@ -753,9 +753,9 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
         h = lerp(innerEdgeH, h, blendT);
       }
 
-      // Coarse basin rivers & lakes continuation ONLY when auto rivers are explicitly enabled
+      // Coarse basin rivers & lakes continuation gated independently on autoRivers vs autoLakes
       if (distOut > 0) {
-        if (sliders.autoRivers) {
+        if (sliders.autoRivers || sliders.autoLakes) {
           const accum = sampleFloatBilinear(flowAnalysis.accumCells, flowAnalysis.size, flowAnalysis.spanM, wx, wz);
           const filled = transformElevWithSliders(
             sampleFloatBilinear(flowAnalysis.filledDem, flowAnalysis.size, flowAnalysis.spanM, wx, wz),
@@ -763,10 +763,10 @@ export function buildOuterLandscape(p: BuildOuterLandscapeParams): OuterLandscap
             rawMax,
             sliders,
           );
-          const isBasinLake = filled - h > 3.5 && accum > 18;
+          const isBasinLake = sliders.autoLakes && filled - h > 3.5 && accum > 18;
           if (isBasinLake) {
             outerWater[idx] = filled - 0.35;
-          } else if (accum >= majorRiverAccum) {
+          } else if (sliders.autoRivers && accum >= majorRiverAccum) {
             outerWater[idx] = h + 0.6;
             h -= 1.2;
           }

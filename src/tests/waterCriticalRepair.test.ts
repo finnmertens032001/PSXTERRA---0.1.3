@@ -728,7 +728,7 @@ describe('Critical water system repair regressions', () => {
       spacingM,
       minElev: g.minElev,
       maxElev: g.maxElev,
-      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, seaLevelEnabled: false },
+      sliders: { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true, seaLevelEnabled: false },
       rivers: [],
       existingLakes: [],
       analysis: fakeAnalysis,
@@ -980,7 +980,7 @@ describe('Critical water system repair regressions', () => {
       g.spacingM,
       g.minElev,
       g.maxElev,
-      { ...DEFAULT_MAP_SLIDERS, autoRivers: true, seaLevelEnabled: false },
+      { ...DEFAULT_MAP_SLIDERS, autoRivers: true, autoLakes: true, seaLevelEnabled: false },
     );
     expect(refined.length).toBe(1);
     const rl = refined[0];

@@ -42,6 +42,7 @@ import {
   type CoarseReliefData,
   type ComputedLakeMesh,
   type GeneratedMapData,
+  type LakeOverride,
   type MapEcologySnapshot,
   type MapGenerationParams,
   type MapPreviewData,
@@ -75,6 +76,7 @@ export type MapWorkerRequest =
       sliders: MapSliderParams;
       waterEdits: UserWaterEdit[];
       riverOverrides?: Record<number, RiverClassOverride>;
+      lakeOverrides?: Record<string, LakeOverride>;
     }
   | {
       id: number;
@@ -82,6 +84,7 @@ export type MapWorkerRequest =
       sliders: MapSliderParams;
       waterEdits: UserWaterEdit[];
       riverOverrides?: Record<number, RiverClassOverride>;
+      lakeOverrides?: Record<string, LakeOverride>;
     };
 
 export type MapWorkerResponse =
@@ -165,6 +168,7 @@ function buildPreview(
   sliders: MapSliderParams,
   waterEdits: UserWaterEdit[],
   riverOverrides?: Record<number, RiverClassOverride>,
+  lakeOverrides?: Record<string, LakeOverride>,
 ): MapPreviewData {
   const prevSpacingM = area.sizeM / (PREVIEW_GRID_SIZE - 1);
   const res = buildRiversAndCarve(
@@ -190,6 +194,7 @@ function buildPreview(
       sandyMudBeachMaskSize: area.colorTintSize,
       lat: area.params.lat,
     },
+    lakeOverrides,
   );
   area.lastRivers = res.rivers;
   area.lastLakes = res.lakes;
@@ -448,7 +453,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         ctx.postMessage({ id: req.id, type: 'error', error: 'No area loaded in worker' });
         return;
       }
-      const preview = buildPreview(cached, req.sliders, req.waterEdits, req.riverOverrides);
+      const preview = buildPreview(cached, req.sliders, req.waterEdits, req.riverOverrides, req.lakeOverrides);
       ctx.postMessage(
         { id: req.id, type: 'preview', preview, minElev: cached.minElev, maxElev: cached.maxElev },
         [
@@ -476,7 +481,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
       const waterEdits = req.waterEdits;
 
       ctx.postMessage({ id: req.id, type: 'progress', frac: 0.1, stage: 'Computing rivers, lakes & preview...' });
-      const preview = buildPreview(area, sliders, waterEdits, req.riverOverrides);
+      const preview = buildPreview(area, sliders, waterEdits, req.riverOverrides, req.lakeOverrides);
 
       ctx.postMessage({ id: req.id, type: 'progress', frac: 0.2, stage: `Carving full ${area.spacingM}m terrain, lakes & beaches...` });
       const refinedLakes = refineAutoLakesToGrid(
@@ -531,6 +536,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
           sandyMudBeachMaskSize: area.colorTintSize,
           lat: area.params.lat,
         },
+        req.lakeOverrides,
       );
 
       const bankWeightU8 = new Uint8Array(fullRes.bankWeight.length);
@@ -749,6 +755,7 @@ ctx.onmessage = (ev: MessageEvent<MapWorkerRequest>) => {
         lakes: area.lastLakes,
         waterEdits,
         riverOverrides: req.riverOverrides,
+        lakeOverrides: req.lakeOverrides,
         bakedTrees,
         removedTreeIds: [],
         sunnyGlades,
