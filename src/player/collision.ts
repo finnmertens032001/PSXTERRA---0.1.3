@@ -53,6 +53,7 @@ export interface PlayerState {
   bobPhase?: number;
   bobOffsetY?: number;
   stepEvent?: boolean;
+  landEvent?: number;
   moveSpeed?: number;
   crouchOffset?: number;
   // Wading & swimming state
@@ -430,10 +431,16 @@ export function stepPlayer(
     state.grounded = false;
   }
 
+  const wasGrounded = state.grounded;
+  const impactVy = state.vy;
   state.vy -= GRAVITY * dt;
   state.y += state.vy * dt;
 
+  state.landEvent = 0;
   if (state.y <= eyeGround) {
+    if (!wasGrounded && impactVy < -3.2) {
+      state.landEvent = clamp((-impactVy - 2.6) / 9.5, 0.2, 1.0);
+    }
     state.y = eyeGround;
     state.vy = 0;
     state.grounded = true;
@@ -447,10 +454,10 @@ export function stepPlayer(
   state.moveSpeed = movingSpeed;
   if (movingSpeed > 0.5) {
     const prevPhase = state.bobPhase ?? 0;
-    const freq = inp.crouch ? 5.6 : inp.run ? 11.5 : inp.slowWalk ? 7.2 : 8.8;
+    const freq = inp.crouch ? 7.4 : inp.run ? 15.4 : inp.slowWalk ? 9.4 : 11.8;
     const nextPhase = prevPhase + dt * freq;
     state.bobPhase = nextPhase;
-    const amp = inp.crouch ? 0.032 : inp.run ? 0.085 : inp.slowWalk ? 0.046 : 0.06;
+    const amp = inp.crouch ? 0.030 : inp.run ? 0.078 : inp.slowWalk ? 0.044 : 0.056;
     state.bobOffsetY = cfg.ENABLE_HEAD_BOB ? Math.sin(nextPhase) * amp : 0;
     if (Math.sin(prevPhase) <= 0 && Math.sin(nextPhase) > 0) {
       state.stepEvent = true;

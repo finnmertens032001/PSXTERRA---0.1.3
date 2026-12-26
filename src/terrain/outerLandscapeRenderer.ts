@@ -1177,12 +1177,12 @@ export class OuterLandscapeRenderer {
     const waterBuilt = buildOuterWaterGeometry(data);
     if (waterBuilt) {
       const wMat = new THREE.MeshLambertMaterial({
-        color: 0x163144,
+        color: 0x13354c,
         transparent: true,
         opacity: 0.985,
         fog: true,
       });
-      wMat.customProgramCacheKey = () => 'psx-outer-water-v2';
+      wMat.customProgramCacheKey = () => 'psx-outer-water-v4';
       wMat.onBeforeCompile = (shader) => {
         shader.uniforms.uWaterT = { value: 0 };
         shader.vertexShader = shader.vertexShader
@@ -1196,8 +1196,11 @@ export class OuterLandscapeRenderer {
           .replace(
             '#include <map_fragment>',
             `#include <map_fragment>
-            float shim = sin(vOwPos.x * 0.015 + uWaterT * 0.65) * cos(vOwPos.z * 0.017 - uWaterT * 0.5) * 0.5 + 0.5;
-            diffuseColor.rgb *= 0.88 + shim * 0.22;`,
+            float w1 = sin(vOwPos.x * 0.018 + vOwPos.z * 0.011 - uWaterT * 0.34) * 0.5 + 0.5;
+            float w2 = cos(vOwPos.z * 0.022 - vOwPos.x * 0.009 - uWaterT * 0.24) * 0.5 + 0.5;
+            float swell = w1 * 0.55 + w2 * 0.45;
+            float crest = smoothstep(0.80, 0.96, swell);
+            diffuseColor.rgb = diffuseColor.rgb * (0.90 + swell * 0.20) + vec3(0.04, 0.10, 0.13) * crest;`,
           );
         wMat.userData.waterTimeUniform = shader.uniforms.uWaterT;
       };

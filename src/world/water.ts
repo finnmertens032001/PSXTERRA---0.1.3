@@ -50,7 +50,7 @@ export class WaterSystem {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    this.surfaceMat.customProgramCacheKey = () => 'psx-water-glints-v3';
+    this.surfaceMat.customProgramCacheKey = () => 'psx-water-glints-v5';
     this.surfaceMat.onBeforeCompile = (shader) => {
       shader.uniforms.uSkyReflect = this.uSkyReflect;
       shader.uniforms.uSunDir = this.uSunDir;
@@ -84,29 +84,39 @@ export class WaterSystem {
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
+          `#ifdef USE_MAP
+            vec2 wpW = vWaterWorldPos.xz;
+            vec2 warpW = vec2(sin(wpW.y * 0.08 + uWaterTime * 0.35), cos(wpW.x * 0.07 - uWaterTime * 0.30)) * 0.008;
+            vec2 uv1 = vMapUv + warpW;
+            vec2 uv2 = wpW * 0.042 + vec2(-uWaterTime * 0.015, uWaterTime * 0.022);
+            vec4 tap1 = texture2D(map, uv1);
+            vec4 tap2 = texture2D(map, uv2);
+            vec3 blended = mix(tap1.rgb, tap2.rgb, 0.45);
+            diffuseColor.rgb *= blended * 1.12;
+            diffuseColor.a *= max(tap1.a, tap2.a);
+          #endif
           vec3 vDir = normalize(cameraPosition - vWaterWorldPos);
           float fresnel = pow(1.0 - max(vDir.y, 0.0), 3.0);
-          diffuseColor.rgb = mix(diffuseColor.rgb, uSkyReflect, clamp(0.18 + fresnel * 0.52, 0.0, 0.65));`,
+          diffuseColor.rgb = mix(diffuseColor.rgb, uSkyReflect, clamp(0.16 + fresnel * 0.46, 0.0, 0.56));`,
         )
         .replace(
           '#include <opaque_fragment>',
           `vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
           vec3 halfVec = normalize(normalize(uSunDir) + viewDirW);
-          float spec = pow(max(halfVec.y, 0.0), 64.0);
-          vec2 cell = floor(vWaterWorldPos.xz * 0.85);
-          float sparkle = fract(sin(dot(cell + floor(uWaterTime * 6.0) * 0.37, vec2(12.9898, 78.233))) * 43758.5453);
-          float glint = step(0.92 - spec * 0.38, sparkle) * step(0.08, spec) * uGlintStrength;
-          outgoingLight += uSunColor * glint * 1.1;
+          float spec = pow(max(halfVec.y, 0.0), 56.0);
+          vec2 cell = floor(vWaterWorldPos.xz * 0.72);
+          float sparkle = fract(sin(dot(cell + floor(uWaterTime * 2.5) * 0.37, vec2(12.9898, 78.233))) * 43758.5453);
+          float glint = step(0.92 - spec * 0.38, sparkle) * step(0.09, spec) * uGlintStrength;
+          outgoingLight += uSunColor * glint * 0.75;
           #include <opaque_fragment>`,
         );
     };
 
     this.foamMat = new THREE.MeshBasicMaterial({
       map: tex.foam,
-      color: 0xd8dfd8,
+      color: 0xe6f4f6,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       depthWrite: false,
       side: THREE.DoubleSide,
       polygonOffset: true,
@@ -271,9 +281,14 @@ export class WaterSystem {
 
   update(dt: number, elapsed: number, pal: DayKeyframeConfig, cel: CelestialState, weather: WeatherState): void {
     const tex = this.surfaceMat.map!;
-    const speed = 0.1 + weather.windSpeed * 0.08;
+    const speed = 0.032 + weather.windSpeed * 0.022;
     tex.offset.y = (tex.offset.y - dt * speed) % 1;
-    tex.offset.x = (tex.offset.x + dt * 0.025 * weather.windDirX) % 1;
+    tex.offset.x = (tex.offset.x + dt * 0.009 * weather.windDirX) % 1;
+    const foamTex = this.foamMat.map;
+    if (foamTex) {
+      foamTex.offset.y = (foamTex.offset.y - dt * (0.045 + weather.windSpeed * 0.018)) % 1;
+      foamTex.offset.x = Math.sin(elapsed * 0.65) * 0.035;
+    }
     this.uTime.value = elapsed;
     this.uSkyReflect.value.setHex(pal.horizon);
     this.uSunDir.value.set(cel.sunDir.x, cel.sunDir.y, cel.sunDir.z);

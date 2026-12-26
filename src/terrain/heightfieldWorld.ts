@@ -21,8 +21,25 @@ import type { WaterTextureSet } from '../textures/water';
 import {
   estimateTreeLineM,
   findSafeSpawn,
+  FOREST_TYPE_ALPINE,
+  FOREST_TYPE_BOREAL,
+  FOREST_TYPE_BROADLEAF,
+  FOREST_TYPE_HOT_DESERT,
+  FOREST_TYPE_MEDITERRANEAN,
+  FOREST_TYPE_MIXED,
+  FOREST_TYPE_MOUNTAIN_CONIFER,
+  FOREST_TYPE_NONE,
+  FOREST_TYPE_PALM_COAST,
+  FOREST_TYPE_PINE_HEATH,
+  FOREST_TYPE_RAINFOREST,
+  FOREST_TYPE_RIPARIAN,
+  FOREST_TYPE_SAVANNA,
+  FOREST_TYPE_SUNNY_GLADE,
+  FOREST_TYPE_WETLAND,
   type SafeSpawnPoint,
 } from '../world/biomeEcology';
+import { evaluateSnowAt } from '../world/snowZones';
+import type { CanonicalFootstepMaterial } from '../audio/footsteps';
 import { lookupClimateWeights } from '../world/climate';
 import {
   classifyTropicalZone,
@@ -62,6 +79,11 @@ import {
   BANK_ROCK,
   BANK_SAND,
   BANK_SANDY_MUD,
+  BIOME_FOREST,
+  BIOME_GRASS,
+  BIOME_ROCK,
+  BIOME_SAND,
+  BIOME_SOIL,
   type GeneratedMapData,
   type WaterTile,
 } from './mapTypes';
@@ -89,6 +111,15 @@ export interface WaterSample {
   surfaceY: number;
   depth: number;
   flow: { x: number; z: number };
+}
+
+export interface GroundSurfaceSample {
+  material: CanonicalFootstepMaterial;
+  snowDepth: number;
+  wetness: number;
+  underwaterBed: CanonicalFootstepMaterial;
+  hasReeds: boolean;
+  inForest: boolean;
 }
 
 interface RiverFlowSeg {
@@ -140,6 +171,8 @@ export class HeightfieldWorld {
   private readonly waterNightFactor = { value: 0 };
   private readonly waterRainIntensity = { value: 0 };
   private readonly waterWindSpeed = { value: 1.0 };
+  private readonly waterSunDir = { value: new THREE.Vector3(0.4, 0.7, 0.3).normalize() };
+  private readonly waterSunColor = { value: new THREE.Color(0xfff4dc) };
   private reedMesh: THREE.InstancedMesh | null = null;
   private sedgeMesh: THREE.InstancedMesh | null = null;
   private driftwoodMesh: THREE.InstancedMesh | null = null;
@@ -858,15 +891,19 @@ export class HeightfieldWorld {
     });
     const depthTexForWater = this.waterDepthTex ?? this.tintTex;
     const hasDepthTex = this.waterDepthTex ? 1.0 : 0.0;
-    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v7';
+    this.waterMat.customProgramCacheKey = () => 'psx-hf-water-fresnel-v9';
     this.waterMat.onBeforeCompile = (shader) => {
       shader.uniforms.uUnderwater = this.shared.uUnderwater;
       shader.uniforms.uUnderwaterTime = this.shared.uUnderwaterTime;
       shader.uniforms.uUnderwaterNight = this.shared.uUnderwaterNight;
+      shader.uniforms.uWaterTime = this.shared.uWeatherTime;
+      shader.uniforms.uWaterWindDir = this.shared.uWindDir;
       shader.uniforms.uWaterSkyColor = this.waterSkyColor;
       shader.uniforms.uWaterNightFactor = this.waterNightFactor;
       shader.uniforms.uWaterRainIntensity = this.waterRainIntensity;
       shader.uniforms.uWaterWindSpeed = this.waterWindSpeed;
+      shader.uniforms.uWaterSunDir = this.waterSunDir;
+      shader.uniforms.uWaterSunColor = this.waterSunColor;
       shader.uniforms.uHasWaterDepthMap = { value: hasDepthTex };
       shader.uniforms.uWaterDepthMap = { value: depthTexForWater };
       shader.uniforms.uWorldSizeM = { value: data.sizeM };
@@ -890,10 +927,14 @@ export class HeightfieldWorld {
           uniform float uUnderwater;
           uniform float uUnderwaterTime;
           uniform float uUnderwaterNight;
+          uniform float uWaterTime;
+          uniform vec2 uWaterWindDir;
           uniform vec3 uWaterSkyColor;
           uniform float uWaterNightFactor;
           uniform float uWaterRainIntensity;
           uniform float uWaterWindSpeed;
+          uniform vec3 uWaterSunDir;
+          uniform vec3 uWaterSunColor;
           uniform float uHasWaterDepthMap;
           uniform sampler2D uWaterDepthMap;
           uniform float uWorldSizeM;
@@ -916,8 +957,7 @@ export class HeightfieldWorld {
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
-          if (!gl_FrontFacing && uUnderwater > 0.5) {
+          `if (!gl_FrontFacing && uUnderwater > 0.5) {
             // Underwater underside: moving ripples + Snell's window overhead + dark reflection outside
             vec3 uRay = normalize(vHfWaterWorldPos - cameraPosition);
             vec2 wp = vHfWaterWorldPos.xz;
@@ -927,7 +967,6 @@ export class HeightfieldWorld {
             vec2 ripN = vec2(rip1 + rip2 * 0.5, rip2 - rip1 * 0.5) * 0.08;
             vec3 wNorm = normalize(vec3(ripN.x, 1.0, ripN.y));
             float cosUp = max(0.0, dot(uRay, wNorm));
-            // Water->air critical angle ~48.6 deg -> cos(48.6) ~= 0.661
             float snell = smoothstep(0.60, 0.74, cosUp);
             float rim = exp(-pow((cosUp - 0.67) * 14.0, 2.0)) * (0.55 + 0.45 * rip1);
             float dayFade = mix(1.0, 0.22, clamp(uUnderwaterNight, 0.0, 1.0));
@@ -936,7 +975,8 @@ export class HeightfieldWorld {
             diffuseColor.rgb = mix(tirDark, skyWin, snell) + vec3(0.28, 0.58, 0.64) * rim * 0.45 * dayFade;
             diffuseColor.a = 0.96;
           } else {
-            vec2 wUv = clamp((vHfWaterWorldPos.xz + uWorldSizeM * 0.5) / uWorldSizeM, 0.0, 1.0);
+            vec2 wp = vHfWaterWorldPos.xz;
+            vec2 wUv = clamp((wp + uWorldSizeM * 0.5) / uWorldSizeM, 0.0, 1.0);
             float depthM = 6.0;
             float isSea = 0.0;
             float isSandyBed = 0.0;
@@ -946,126 +986,166 @@ export class HeightfieldWorld {
               isSea = wd.g;
               isSandyBed = wd.b;
             }
-            // Extract crisp scrolling PS1 ripple brightness modulation from the 64x64 surface texture
-            float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-            float ripMod = clamp(texLum * 3.1, 0.76, 1.24);
-            float waveSwirl = 0.5 + 0.5 * sin(vHfWaterWorldPos.x * 0.075 + uUnderwaterTime * 0.8 + cos(vHfWaterWorldPos.z * 0.068 - uUnderwaterTime * 0.6));
-            ripMod *= mix(0.92, 1.08, waveSwirl);
 
-            // Depth-driven color ramp: clear turquoise shallows (or milky pale turquoise-olive over sandy silt beds)
+            float wt = uWaterTime;
+            float nightF = clamp(uWaterNightFactor, 0.0, 1.0);
+            float rainAmt = clamp(uWaterRainIntensity, 0.0, 1.0);
+            float windSpd = max(0.35, uWaterWindSpeed);
+            float windRate = 0.78 + clamp((windSpd - 0.6) * 0.22, 0.0, 0.55);
+            vec2 wDir = normalize(uWaterWindDir + vec2(0.001, 0.001));
+            vec2 wPerp = vec2(-wDir.y, wDir.x);
+
+            float camDist = length(cameraPosition.xz - wp);
+            float nearRipFade = 1.0 - smoothstep(140.0, 340.0, camDist);
+            float surfDistFade = 1.0 - smoothstep(180.0, 420.0, camDist);
+
+            // Calm, slow dual-layer cross-scrolling retro pixel wavelets (zero oily swirl warping)
+            vec2 gentleWarp = vec2(
+              sin(wp.y * 0.06 + wt * 0.28 * windRate),
+              cos(wp.x * 0.055 - wt * 0.24 * windRate)
+            ) * 0.008;
+            vec2 uvA = wp * 0.058 + wDir * (wt * 0.017 * windRate) + gentleWarp;
+            vec2 uvB = wp * 0.042 - wDir * (wt * 0.010 * windRate) + wPerp * (wt * 0.013 * windRate);
+            float texLum = 0.48;
+            float lumA = 0.48;
+            float lumB = 0.48;
+            #ifdef USE_MAP
+              vec3 tapA = texture2D(map, uvA).rgb;
+              vec3 tapB = texture2D(map, uvB).rgb;
+              lumA = dot(tapA, vec3(0.299, 0.587, 0.114));
+              lumB = dot(tapB, vec3(0.299, 0.587, 0.114));
+              texLum = mix(0.48, lumA * 0.58 + lumB * 0.42, 0.30 + nearRipFade * 0.70);
+            #endif
+            float ripMod = mix(0.89, 1.14, smoothstep(0.32, 0.68, texLum));
+
+            // Smooth wind-aligned planar wave bands (never forms bullseye rings over submerged rocks!)
+            float along = dot(wp, wDir);
+            float across = dot(wp, wPerp);
+            float swellPhase = along * 0.11 - wt * 0.48 * windRate + sin(across * 0.045 + wt * 0.12) * 0.85;
+            float broadSwell = sin(swellPhase) * 0.5 + 0.5;
+            float swellCrest = smoothstep(0.76, 0.96, broadSwell);
+            float chopPhase = along * 0.27 - wt * 0.62 * windRate + cos(across * 0.11) * 0.6;
+            float fineWave = sin(chopPhase) * 0.5 + 0.5;
+            ripMod *= mix(0.95, 1.07, broadSwell * 0.65 + fineWave * 0.35);
+
+            // Depth-driven color ramp: calm turquoise shallows to rich dark blue deep water
             float midT = smoothstep(0.9, 6.5, depthM);
             float deepT = smoothstep(5.5, 18.0, depthM);
-            vec3 shallowCol = mix(vec3(0.16, 0.42, 0.42), vec3(0.15, 0.49, 0.50), isSea);
-            shallowCol = mix(shallowCol, vec3(0.21, 0.44, 0.36), smoothstep(0.15, 0.75, isSandyBed) * 0.78);
-            vec3 midCol = mix(vec3(0.09, 0.25, 0.31), vec3(0.07, 0.26, 0.37), isSea);
-            midCol = mix(midCol, vec3(0.14, 0.32, 0.28), smoothstep(0.20, 0.80, isSandyBed) * 0.42);
-            vec3 deepCol = mix(vec3(0.05, 0.13, 0.19), vec3(0.032, 0.105, 0.185), isSea);
+            vec3 shallowCol = mix(vec3(0.16, 0.44, 0.45), vec3(0.14, 0.50, 0.53), isSea);
+            shallowCol = mix(shallowCol, vec3(0.20, 0.45, 0.38), smoothstep(0.15, 0.75, isSandyBed) * 0.65);
+            vec3 midCol = mix(vec3(0.08, 0.25, 0.33), vec3(0.065, 0.26, 0.38), isSea);
+            midCol = mix(midCol, vec3(0.13, 0.32, 0.29), smoothstep(0.20, 0.80, isSandyBed) * 0.35);
+            vec3 deepCol = mix(vec3(0.045, 0.13, 0.20), vec3(0.030, 0.105, 0.195), isSea);
             vec3 baseWater = mix(shallowCol, midCol, midT);
             baseWater = mix(baseWater, deepCol, deepT) * ripMod;
 
-            // Subtle Fresnel sky reflection (kept controlled so deep ocean stays rich dark blue, never washed grey)
-            vec3 wViewDir = normalize(cameraPosition - vHfWaterWorldPos);
-            float wFresnel = pow(1.0 - max(wViewDir.y, 0.0), 3.4);
-            vec3 daySkyRef = mix(vec3(0.16, 0.30, 0.40), uWaterSkyColor * 0.72, 0.45);
-            vec3 nightSkyRef = uWaterSkyColor * 1.1;
-            vec3 skyRef = mix(daySkyRef, nightSkyRef, clamp(uWaterNightFactor, 0.0, 1.0));
-            baseWater = mix(baseWater, skyRef, clamp(0.08 + wFresnel * 0.38, 0.0, 0.44));
+            // Subtle white-cyan sparkle tint along the smooth open-water wave crests (calm & retro)
+            float openWaveHighlight = swellCrest * smoothstep(0.45, 1.4, depthM) * nearRipFade * (1.0 - nightF * 0.78);
+            baseWater += vec3(0.09, 0.16, 0.18) * openWaveHighlight * (0.45 + smoothstep(0.50, 0.68, texLum) * 0.55);
 
-            float rippleSheen = 0.5 + 0.5 * sin(vHfWaterWorldPos.x * 0.22 + vHfWaterWorldPos.z * 0.19 + uUnderwaterTime * 1.1);
-            baseWater += uWaterSkyColor * (0.12 + wFresnel * 0.30) * (0.65 + rippleSheen * 0.35) * clamp(uWaterNightFactor, 0.0, 1.0);
-
-            // Crisp PS1 Bayer-dithered shallow shoreline foam hugging coastal ledges (depthM < 0.9 m)
-            float edgeDist = 1.0 - smoothstep(0.15, 1.15, depthM);
-            if (edgeDist > 0.02) {
-              float fWave = sin(vHfWaterWorldPos.x * 0.52 + vHfWaterWorldPos.z * 0.46 - uUnderwaterTime * 2.1) * 0.5 + 0.5;
-              float fScore = edgeDist * 0.78 + fWave * 0.26 - 0.12;
-              float fDith = step(bayer4Water(gl_FragCoord.xy), clamp(fScore, 0.0, 1.0));
-              vec3 foamCol = mix(vec3(0.58, 0.66, 0.68), uWaterSkyColor * 0.65, clamp(uWaterNightFactor, 0.0, 1.0));
-              baseWater = mix(baseWater, foamCol, fDith * 0.65 * mix(0.65, 1.0, isSea));
-            }
-
-            // Tropical Palm Paradise real-bathymetry lagoon water (strictly sea-only, never inland lakes/rivers
-            // and never invented lagoons on deep open drop-off coastlines!)
+            // Tropical Palm Paradise real-bathymetry lagoon water (strictly sea-only)
             float tpLagoonActive = clamp(uTropicalParadise, 0.0, 1.0) * smoothstep(0.35, 0.75, isSea);
             if (tpLagoonActive > 0.01) {
-              float lagoonShallow = 1.0 - smoothstep(4.5, 11.5, depthM);
               float reefZone = smoothstep(1.1, 2.5, depthM) * (1.0 - smoothstep(5.4, 8.6, depthM));
-              float nReefA = sin(vHfWaterWorldPos.x * 0.048 + cos(vHfWaterWorldPos.z * 0.041)) * cos(vHfWaterWorldPos.z * 0.052) * 0.5 + 0.5;
-              float nReefB = sin(vHfWaterWorldPos.x * 0.13 - vHfWaterWorldPos.z * 0.11) * 0.5 + 0.5;
+              float nReefA = sin(wp.x * 0.048 + cos(wp.y * 0.041)) * cos(wp.y * 0.052) * 0.5 + 0.5;
+              float nReefB = sin(wp.x * 0.13 - wp.y * 0.11) * 0.5 + 0.5;
               float reefPatch = smoothstep(0.56, 0.84, nReefA * 0.65 + nReefB * 0.35) * reefZone;
 
-              vec3 lagShallow = vec3(0.14, 0.76, 0.74);  // vibrant clear Hawaiian turquoise
-              vec3 lagMid = vec3(0.06, 0.48, 0.62);      // luminous aquamarine lagoon
-              vec3 lagDeep = vec3(0.025, 0.14, 0.32);    // rich Pacific sapphire outside
+              vec3 lagShallow = vec3(0.14, 0.76, 0.74);
+              vec3 lagMid = vec3(0.06, 0.48, 0.62);
+              vec3 lagDeep = vec3(0.025, 0.14, 0.32);
               vec3 lagCol = mix(lagShallow, lagMid, smoothstep(1.2, 6.2, depthM));
               lagCol = mix(lagCol, lagDeep, smoothstep(6.2, 16.0, depthM));
-              // Subtle darker coral reef patches strictly inside real shallow bathymetry
               lagCol = mix(lagCol, vec3(0.07, 0.24, 0.26), reefPatch * 0.68);
               lagCol *= ripMod;
-
-              // Animated shallow caustic ripple light patterns (fade with depth, distance & night)
-              float cDistFade = 1.0 - smoothstep(26.0, 120.0, length(cameraPosition.xz - vHfWaterWorldPos.xz));
-              float cDepthFade = (1.0 - smoothstep(0.6, 6.8, depthM)) * lagoonShallow;
-              if (cDistFade > 0.01 && cDepthFade > 0.01) {
-                vec2 cp = vHfWaterWorldPos.xz * 0.48;
-                float ct = uUnderwaterTime;
-                float c1 = sin(cp.x * 1.8 + sin(cp.y * 1.5 + ct * 1.35) + ct * 0.75);
-                float c2 = sin(cp.y * 2.0 + cos(cp.x * 1.6 - ct * 1.15) - ct * 0.68);
-                float caustic = pow(clamp((c1 * c2 + 0.65) * 0.68, 0.0, 1.0), 3.2);
-                lagCol += vec3(0.30, 0.56, 0.54) * caustic * cDepthFade * cDistFade * (1.0 - uWaterNightFactor * 0.80) * 0.72;
-              }
-
-              // Re-apply subtle tropical Fresnel sky reflection
-              vec3 lagSkyRef = mix(vec3(0.28, 0.56, 0.76), uWaterSkyColor * 0.82, 0.45);
-              lagCol = mix(lagCol, mix(lagSkyRef, nightSkyRef, clamp(uWaterNightFactor, 0.0, 1.0)), clamp(0.06 + wFresnel * 0.34, 0.0, 0.40));
-
-              // Thin moving white surf foam line right at the wet sand edge (depthM < 0.85 m)
-              float surfEdge = 1.0 - smoothstep(0.06, 0.88, depthM);
-              if (surfEdge > 0.02) {
-                float surfWave = sin(vHfWaterWorldPos.x * 0.68 + vHfWaterWorldPos.z * 0.58 - uUnderwaterTime * 2.4) * 0.5 + 0.5;
-                float surfRing = smoothstep(0.26, 0.72, surfEdge * 0.82 + surfWave * 0.34);
-                float surfDith = step(bayer4Water(gl_FragCoord.xy), surfRing);
-                vec3 surfFoam = mix(vec3(0.90, 0.94, 0.95), uWaterSkyColor * 0.7, clamp(uWaterNightFactor, 0.0, 1.0));
-                lagCol = mix(lagCol, surfFoam, surfDith * surfEdge * 0.86);
-              }
               baseWater = mix(baseWater, lagCol, tpLagoonActive);
             }
 
-            // Realistic opacity: shallow water shows rocky/sandy bottom; deep sea (> 10 m) is fully opaque!
-            float shallowAlpha = mix(0.46, 0.78, smoothstep(0.1, 3.2, depthM));
-            float midAlpha = mix(0.78, 0.95, smoothstep(3.2, 9.5, depthM));
+            // Subtle Fresnel sky reflection (kept controlled so deep ocean stays rich blue)
+            vec3 wViewDir = normalize(cameraPosition - vHfWaterWorldPos);
+            float wFresnel = pow(1.0 - max(wViewDir.y, 0.0), 3.4);
+            vec3 daySkyRef = mix(vec3(0.16, 0.32, 0.44), uWaterSkyColor * 0.72, 0.42);
+            vec3 nightSkyRef = uWaterSkyColor * 1.05;
+            vec3 skyRef = mix(daySkyRef, nightSkyRef, nightF);
+            baseWater = mix(baseWater, skyRef, clamp(0.07 + wFresnel * 0.34, 0.0, 0.40));
+
+            // Calm, gentle night moonlight ripple sheen
+            float rippleSheen = 0.5 + 0.5 * sin(along * 0.18 + across * 0.09 + wt * 0.38);
+            baseWater += uWaterSkyColor * (0.10 + wFresnel * 0.26) * (0.65 + rippleSheen * 0.35) * nightF;
+
+            // Gentle, narrow beach-hugging foam strictly along the true visible waterline
+            // (depthM < ~0.68 m so submerged rocks/sandbars deeper underwater NEVER cause rings!)
+            float foamOpacityBoost = 0.0;
+            float maxShoreM = mix(0.46, 0.72, smoothstep(0.25, 0.85, isSea));
+            if (depthM < maxShoreM + 0.15 && surfDistFade > 0.01) {
+              // Slow, calm tide breathing (~10 s cycle) with subtle organic shoreline wobble
+              float shoreWob = sin(wp.x * 0.14 + wp.y * 0.11 + wt * 0.22) * 0.12
+                             + cos(wp.x * 0.27 - wp.y * 0.23 - wt * 0.18) * 0.06;
+              float tideBreath = 0.5 + 0.5 * sin(wt * 0.68 * windRate + shoreWob * 4.5);
+              float reach = mix(0.22, maxShoreM, tideBreath) * (0.85 + (texLum - 0.48) * 0.55);
+              float shoreBand = 1.0 - smoothstep(reach * 0.28, reach + 0.14, depthM);
+              // Break up gently with the calm pixel wavelet texture (crisp retro froth, no hard stripes)
+              float foamTex = smoothstep(0.44, 0.64, texLum * 0.65 + fineWave * 0.35);
+              float lipSolid = smoothstep(0.55, 0.88, shoreBand);
+              float lipLace = smoothstep(0.18, 0.58, shoreBand) * (0.35 + foamTex * 0.65);
+              float dith = step(bayer4Water(gl_FragCoord.xy), clamp(lipLace * 0.88, 0.0, 1.0));
+              float totalFoam = clamp(max(lipSolid * 0.86, dith * 0.56), 0.0, 0.88) * surfDistFade;
+              totalFoam *= mix(0.60, 1.0, smoothstep(0.25, 0.85, isSea));
+
+              vec3 brightFoam = mix(
+                mix(vec3(0.84, 0.91, 0.93), vec3(0.91, 0.95, 0.96), tpLagoonActive),
+                uWaterSkyColor * 0.72 + vec3(0.05),
+                nightF
+              );
+              vec3 foamTint = mix(vec3(0.60, 0.80, 0.84), brightFoam, clamp(lipSolid + 0.15, 0.0, 1.0));
+              baseWater = mix(baseWater, foamTint, totalFoam * 0.82);
+              foamOpacityBoost = totalFoam * 0.42;
+            }
+
+            // Calm retro pixel sun/moon sparkle glints (slow, subtle twinkle toward light)
+            vec3 gHalf = normalize(normalize(uWaterSunDir) + wViewDir);
+            vec3 gNorm = normalize(vec3((texLum - 0.48) * 0.22 + (broadSwell - 0.5) * 0.10, 1.0, (lumB - lumA) * 0.20));
+            float gSpec = pow(max(dot(gNorm, gHalf), 0.0), 46.0);
+            vec2 sCell = floor(wp * 0.65 + wDir * (wt * 0.14 * windRate));
+            float sRand = waterHash21(sCell + floor(wt * 2.5) * 0.37);
+            float glint = step(0.91 - gSpec * 0.40, sRand) * smoothstep(0.08, 0.36, gSpec);
+            float glintFade = (1.0 - rainAmt * 0.86) * mix(1.0, 0.38, nightF);
+            baseWater += uWaterSunColor * glint * 0.68 * glintFade;
+
+            // Realistic depth opacity with soft feathered contact right where water meets sand
+            float shallowAlpha = mix(0.30, 0.76, smoothstep(0.06, 3.2, depthM));
+            float midAlpha = mix(0.76, 0.95, smoothstep(3.2, 9.5, depthM));
             float waterAlpha = mix(shallowAlpha, midAlpha, step(3.2, depthM));
             waterAlpha = mix(waterAlpha, 1.0, smoothstep(8.5, 14.5, depthM));
             if (tpLagoonActive > 0.01) {
-              // Extra crystal-clear lagoon shallows so pale coral sand clearly shines through
-              float clearLagoonAlpha = mix(0.26, 0.62, smoothstep(0.15, 4.2, depthM));
+              float clearLagoonAlpha = mix(0.22, 0.60, smoothstep(0.12, 4.2, depthM));
               clearLagoonAlpha = mix(clearLagoonAlpha, 0.94, smoothstep(4.2, 11.5, depthM));
               waterAlpha = mix(waterAlpha, clearLagoonAlpha, tpLagoonActive);
             }
-            // Grazing Fresnel angle also increases opacity like real water
-            waterAlpha = clamp(max(waterAlpha, mix(0.58, 0.34, tpLagoonActive) + wFresnel * 0.42), 0.24, 1.0);
+            float edgeFeather = uHasWaterDepthMap > 0.5
+              ? smoothstep(0.0, mix(0.22, 0.10, clamp(foamOpacityBoost * 2.2, 0.0, 1.0)), depthM)
+              : 1.0;
+            waterAlpha = clamp(max(waterAlpha, max(foamOpacityBoost, mix(0.40, 0.26, tpLagoonActive) + wFresnel * 0.36)), 0.0, 1.0) * edgeFeather;
 
-            // Rain darkening + wind-chop contrast + expanding concentric raindrop ripples
-            float rainAmt = clamp(uWaterRainIntensity, 0.0, 1.0);
-            float chopBoost = clamp((uWaterWindSpeed - 1.0) * 0.22, 0.0, 0.45);
-            baseWater *= mix(1.0, 0.78, rainAmt * 0.85 + chopBoost * 0.35);
+            // Rain darkening + wind-chop contrast + calm expanding concentric raindrop ripples
+            float chopBoost = clamp((windSpd - 1.0) * 0.18, 0.0, 0.38);
+            baseWater *= mix(1.0, 0.80, rainAmt * 0.82 + chopBoost * 0.32);
             if (rainAmt > 0.03) {
-              float wDist = length(cameraPosition.xz - vHfWaterWorldPos.xz);
-              float ripFade = 1.0 - smoothstep(18.0, 72.0, wDist);
+              float ripFade = 1.0 - smoothstep(18.0, 72.0, camDist);
               if (ripFade > 0.01) {
-                vec2 rCell = vHfWaterWorldPos.xz * 1.15;
+                vec2 rCell = wp * 1.15;
                 vec2 rId = floor(rCell);
                 vec2 rF = fract(rCell);
                 float h1 = waterHash21(rId);
                 float h2 = waterHash21(rId + vec2(17.3, 43.7));
-                float rSpeed = 1.35 + rainAmt * 1.2;
-                float rPhase = fract(uUnderwaterTime * rSpeed + h1);
+                float rSpeed = 0.85 + rainAmt * 0.75;
+                float rPhase = fract(wt * rSpeed + h1);
                 vec2 center = vec2(0.22 + h2 * 0.56, 0.22 + fract(h1 * 7.13) * 0.56);
                 float rd = length(rF - center);
                 float ringR = rPhase * 0.44;
                 float ring = smoothstep(0.055, 0.0, abs(rd - ringR)) * (1.0 - rPhase);
                 float dropActive = step(1.0 - rainAmt * 0.82, fract(h1 * 13.7 + h2 * 5.3));
-                baseWater += vec3(0.22, 0.27, 0.31) * ring * dropActive * rainAmt * ripFade * (1.0 - uWaterNightFactor * 0.65);
+                baseWater += vec3(0.20, 0.25, 0.29) * ring * dropActive * rainAmt * ripFade * (1.0 - nightF * 0.65);
               }
             }
 
@@ -1160,6 +1240,11 @@ export class HeightfieldWorld {
     this.waterNightFactor.value = clamp(nightFactor, 0, 1);
     this.waterRainIntensity.value = clamp(rainIntensity, 0, 1);
     this.waterWindSpeed.value = Math.max(0.2, windSpeed);
+  }
+
+  setWaterSun(sunDir: THREE.Vector3, sunColor: THREE.Color): void {
+    this.waterSunDir.value.copy(sunDir).normalize();
+    this.waterSunColor.value.copy(sunColor);
   }
 
   private buildReedTufts(data: GeneratedMapData): void {
@@ -1875,10 +1960,6 @@ export class HeightfieldWorld {
 
   update(playerX: number, playerZ: number, dt: number): void {
     if (!this.map) return;
-    if (this.waterMat?.map) {
-      const windMul = 1.0 + Math.max(0, this.waterWindSpeed.value - 0.8) * 0.42;
-      this.waterMat.map.offset.y = (this.waterMat.map.offset.y - dt * 0.12 * windMul) % 1;
-    }
 
     // Recompute target LODs whenever player moves > 20 m (or immediately at spawn)
     if (Math.hypot(playerX - this.lastLodX, playerZ - this.lastLodZ) >= 20) {
@@ -2196,6 +2277,198 @@ export class HeightfieldWorld {
       depth,
       flow: this.sampleRiverFlowAt(wx, wz),
     };
+  }
+
+  /**
+   * Read-only ground material classification matching the rendered biome terrain shader,
+   * banks/beaches, snow zones, wetlands, and forest floor types (zero allocations).
+   */
+  getSurfaceAt(wx: number, wz: number, slopeDeg: number, envWetness = 0): GroundSurfaceSample {
+    const out: GroundSurfaceSample = {
+      material: 'grass',
+      snowDepth: 0,
+      wetness: Math.max(0, Math.min(1, envWetness)),
+      underwaterBed: 'sand',
+      hasReeds: false,
+      inForest: false,
+    };
+    const d = this.map;
+    if (!d) {
+      if (slopeDeg > 27) out.material = 'rock';
+      return out;
+    }
+
+    const u = clamp((wx + d.halfM) / d.sizeM, 0, 1);
+    const v = clamp((wz + d.halfM) / d.sizeM, 0, 1);
+    const gN = d.gridSize;
+    const gx = clamp(Math.round(u * (gN - 1)), 0, gN - 1);
+    const gz = clamp(Math.round(v * (gN - 1)), 0, gN - 1);
+    const gIdx = gz * gN + gx;
+
+    const elevM =
+      this.sampler.heightAt(wx, wz) ?? sampleHeightfieldWorld(d.heights, d.gridSize, d.sizeM, wx, wz);
+
+    // Shoreline distance for damp sand / wet banks
+    let waterDistM = 999;
+    if (d.waterSdf && d.waterSdfSize >= 8) {
+      waterDistM = sampleWaterSdfWorld(d.waterSdf, d.waterSdfSize, d.sizeM, wx, wz);
+    }
+    const nearWater = waterDistM <= 4.5;
+
+    // 1. Bank & beach type takes precedence along rivers, lakes, and sea shores
+    const bankW = d.bankWeight && gIdx < d.bankWeight.length ? d.bankWeight[gIdx] / 255 : 0;
+    const bankCode = d.bankMask && gIdx < d.bankMask.length ? d.bankMask[gIdx] : 0;
+
+    // Determine natural underwater bed material for shallow-water crunch layering
+    if (bankCode === BANK_GRAVEL) out.underwaterBed = 'gravel';
+    else if (bankCode === BANK_MUD || bankCode === BANK_REEDS) out.underwaterBed = 'mud';
+    else if (bankCode === BANK_ROCK || slopeDeg > 24) out.underwaterBed = 'rock';
+    else out.underwaterBed = 'sand';
+
+    // 2. Check unified 3-zone snow cover (matching biomeTerrainShader.ts & snowZones.ts)
+    const snowEnabled = this.shared.uSnowEnabled.value > 0.5;
+    if (snowEnabled && bankW < 0.85) {
+      const snow = evaluateSnowAt({
+        wx,
+        wz,
+        elevM,
+        slopeDeg,
+        baseSnowLineM: this.shared.uSnowLineM.value,
+        enabled: true,
+        seed: this.shared.uSnowSeed.value,
+      });
+      if (snow.coverage >= 0.28) {
+        out.material = 'snow';
+        out.snowDepth = snow.coverage;
+        return out;
+      }
+    }
+
+    // 3. Steep rock cliffs always sound like rock
+    if (slopeDeg > 27) {
+      out.material = 'rock';
+      return out;
+    }
+
+    // 4. Strong shoreline bank materials
+    if (bankW > 0.30 && bankCode !== 0) {
+      if (bankCode === BANK_ROCK) {
+        out.material = 'rock';
+        return out;
+      }
+      if (bankCode === BANK_GRAVEL) {
+        out.material = 'gravel';
+        return out;
+      }
+      if (bankCode === BANK_MUD) {
+        out.material = 'mud';
+        out.wetness = Math.max(out.wetness, 0.72);
+        return out;
+      }
+      if (bankCode === BANK_REEDS) {
+        out.material = 'mud';
+        out.hasReeds = true;
+        out.wetness = Math.max(out.wetness, 0.65);
+        return out;
+      }
+      if (bankCode === BANK_SANDY_MUD) {
+        out.material = nearWater || out.wetness > 0.45 ? 'wet_sand' : 'sand';
+        return out;
+      }
+      if (bankCode === BANK_SAND) {
+        out.material = waterDistM <= 2.6 || out.wetness > 0.55 ? 'wet_sand' : 'sand';
+        return out;
+      }
+    }
+
+    // 5. Biome & ecology snapshot (matches rendered terrain shader)
+    const eco = d.ecology?.warpedBiomeMask?.length ? d.ecology : d.preview?.ecology;
+    let biome = d.biomeMask && gIdx < d.biomeMask.length ? d.biomeMask[gIdx] : BIOME_GRASS;
+    let forestType: number = FOREST_TYPE_NONE;
+    let edgeFactor = 0;
+    let wetlandW = 0;
+    let dryGrassW = 0;
+    if (eco && eco.size >= 2) {
+      const eN = eco.size;
+      const ex = clamp(Math.round(u * (eN - 1)), 0, eN - 1);
+      const ez = clamp(Math.round(v * (eN - 1)), 0, eN - 1);
+      const eIdx = ez * eN + ex;
+      if (eco.warpedBiomeMask && eIdx < eco.warpedBiomeMask.length) biome = eco.warpedBiomeMask[eIdx];
+      if (eco.forestTypes && eIdx < eco.forestTypes.length) forestType = eco.forestTypes[eIdx];
+      if (eco.edgeFactor && eIdx < eco.edgeFactor.length) edgeFactor = eco.edgeFactor[eIdx] / 255;
+      if (eco.surfaceRgba && eIdx * 4 + 3 < eco.surfaceRgba.length) {
+        wetlandW = eco.surfaceRgba[eIdx * 4] / 255;
+        dryGrassW = eco.surfaceRgba[eIdx * 4 + 1] / 255;
+      }
+    }
+
+    if (biome === BIOME_ROCK) {
+      out.material = 'rock';
+      return out;
+    }
+    if (biome === BIOME_SAND) {
+      out.material = nearWater || out.wetness > 0.55 ? 'wet_sand' : 'sand';
+      return out;
+    }
+    if (wetlandW > 0.48 && (forestType === FOREST_TYPE_WETLAND || biome === BIOME_SOIL || out.wetness > 0.35)) {
+      out.material = 'mud';
+      out.wetness = Math.max(out.wetness, 0.72);
+      return out;
+    }
+    if (biome === BIOME_SOIL) {
+      out.material = out.wetness > 0.58 || wetlandW > 0.42 ? 'mud' : 'dirt';
+      return out;
+    }
+
+    const inForest =
+      (biome === BIOME_FOREST || edgeFactor >= 0.42) &&
+      forestType !== FOREST_TYPE_NONE &&
+      forestType !== FOREST_TYPE_SUNNY_GLADE;
+
+    if (inForest) {
+      out.inForest = true;
+      if (forestType === FOREST_TYPE_WETLAND) {
+        out.material = 'mud';
+        return out;
+      }
+      if (
+        forestType === FOREST_TYPE_BOREAL ||
+        forestType === FOREST_TYPE_PINE_HEATH ||
+        forestType === FOREST_TYPE_MOUNTAIN_CONIFER ||
+        forestType === FOREST_TYPE_ALPINE
+      ) {
+        out.material = 'pine_needles';
+        return out;
+      }
+      if (forestType === FOREST_TYPE_HOT_DESERT || forestType === FOREST_TYPE_PALM_COAST) {
+        out.material = nearWater ? 'wet_sand' : 'sand';
+        return out;
+      }
+      if (forestType === FOREST_TYPE_SAVANNA) {
+        out.material = out.wetness > 0.62 ? 'mud' : 'dirt';
+        return out;
+      }
+      if (
+        forestType === FOREST_TYPE_BROADLEAF ||
+        forestType === FOREST_TYPE_MIXED ||
+        forestType === FOREST_TYPE_RIPARIAN ||
+        forestType === FOREST_TYPE_RAINFOREST ||
+        forestType === FOREST_TYPE_MEDITERRANEAN
+      ) {
+        out.material = 'forest';
+        return out;
+      }
+      out.material = 'forest';
+      return out;
+    }
+
+    // Open meadow, glade, alpine grass, or dry savanna grass
+    if (dryGrassW > 0.62 && out.wetness < 0.35) {
+      out.material = 'dirt';
+      return out;
+    }
+    out.material = 'grass';
+    return out;
   }
 
   getWaterSamples(): ReadonlyArray<{ x: number; y: number; z: number }> {

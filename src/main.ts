@@ -8,7 +8,12 @@
 
 import * as THREE from 'three';
 import './index.css';
-import { AmbienceAudio, type FootstepSurface } from './audio/ambience';
+import {
+  AmbienceAudio,
+  type FootstepContext,
+  type FootstepGait,
+  type FootstepSurface,
+} from './audio/ambience';
 import { CONFIG } from './config';
 import { createWorldOrigin } from './core/geo';
 import { clamp, lerp, smoothstep } from './core/math';
@@ -231,6 +236,13 @@ const _emptyAimEval: AimEvaluation = { aimedTorchId: null, aimedTorchLit: false,
 let lastAimEval: AimEvaluation = _emptyAimEval;
 
 const audio = new AmbienceAudio(CONFIG.ENABLE_AUDIO, CONFIG.AUDIO_VOLUME);
+const _stepPropsScratch = {
+  onWood: false,
+  onRock: false,
+  inTallGrass: false,
+  inLeafLitter: false,
+  inConiferLitter: false,
+};
 const unlockAudio = () => audio.unlock();
 window.addEventListener('pointerdown', unlockAudio, { passive: true });
 window.addEventListener('keydown', unlockAudio, { passive: true });
@@ -1864,6 +1876,7 @@ function renderWorldFrame(dtSim: number): void {
       sun.intensity = 0;
     }
   }
+  heightfieldWorld.setWaterSun(_activeLightDir, sun.color);
   const shadowTargetY =
     groundAtPlayer !== null && Math.abs(_playerVec.y - groundAtPlayer) < 25
       ? groundAtPlayer
@@ -1944,9 +1957,58 @@ function renderWorldFrame(dtSim: number): void {
         underwaterFx.spawnBubbles(_playerVec.x, _playerVec.y - 0.25, _playerVec.z, 6, 0.35);
       }
     }
-    if (player.stepEvent) {
-      const surf: FootstepSurface = player.wading ? 'splash' : player.slopeDeg > 28 ? 'rock' : 'grass';
-      audio.playFootstep(surf, controls.input.run);
+    const landImpact = player.landEvent ?? 0;
+    if (player.stepEvent || landImpact > 0) {
+      const ground = heightfieldWorld.getSurfaceAt(
+        player.x,
+        player.z,
+        player.slopeDeg,
+        wState.wetness,
+      );
+      world.vegetation.sampleFootstepPropsAt(player.x, player.z, _stepPropsScratch);
+
+      let surf: FootstepSurface = ground.material;
+      let tallGrassOverlay = _stepPropsScratch.inTallGrass || ground.hasReeds;
+
+      if (player.wading) {
+        surf = 'water';
+        tallGrassOverlay = ground.hasReeds || _stepPropsScratch.inTallGrass;
+      } else if (_stepPropsScratch.onWood && ground.snowDepth < 0.72) {
+        surf = 'wood';
+      } else if (ground.material === 'snow') {
+        surf = 'snow';
+      } else if (_stepPropsScratch.onRock) {
+        surf = 'rock';
+      } else if (_stepPropsScratch.inConiferLitter && ground.material !== 'mud') {
+        surf = 'pine_needles';
+      } else if (_stepPropsScratch.inLeafLitter && ground.material !== 'mud') {
+        surf = 'forest';
+      } else if (tallGrassOverlay && surf === 'grass') {
+        surf = 'tall_grass';
+        tallGrassOverlay = false;
+      }
+
+      const ctx: FootstepContext = {
+        wetness: ground.wetness,
+        snowDepth: ground.snowDepth,
+        waterDepthM: player.waterDepth ?? 0.18,
+        tallGrassOverlay,
+        underwaterBed: ground.underwaterBed,
+      };
+
+      if (landImpact > 0) {
+        ctx.impactStrength = landImpact;
+        audio.playFootstep(surf, 'land', ctx);
+      } else if (player.stepEvent) {
+        const gait: FootstepGait = controls.input.crouch
+          ? 'crouch'
+          : controls.input.run
+            ? 'run'
+            : controls.input.slowWalk
+              ? 'slowWalk'
+              : 'walk';
+        audio.playFootstep(surf, gait, ctx);
+      }
     }
   }
 

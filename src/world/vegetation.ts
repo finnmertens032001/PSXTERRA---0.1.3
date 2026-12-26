@@ -3947,6 +3947,124 @@ export class VegetationSystem {
     }
   }
 
+  /**
+   * Zero-allocation proximity query for footsteps: checks rendered fallen logs, stumps,
+   * boulders, tall grass/reeds/ferns, and leaf/conifer litter in the player's local cell.
+   */
+  sampleFootstepPropsAt(
+    px: number,
+    pz: number,
+    out: {
+      onWood: boolean;
+      onRock: boolean;
+      inTallGrass: boolean;
+      inLeafLitter: boolean;
+      inConiferLitter: boolean;
+    },
+  ): void {
+    out.onWood = false;
+    out.onRock = false;
+    out.inTallGrass = false;
+    out.inLeafLitter = false;
+    out.inConiferLitter = false;
+    if (!this.cfg.ENABLE_DENSE_FOREST) return;
+
+    const rSearch = 1.9;
+    const gx0 = Math.floor((px - rSearch) / NEAR_CELL_M);
+    const gx1 = Math.floor((px + rSearch) / NEAR_CELL_M);
+    const gz0 = Math.floor((pz - rSearch) / NEAR_CELL_M);
+    const gz1 = Math.floor((pz + rSearch) / NEAR_CELL_M);
+
+    const hasNear = (arr: Float32Array, radSq: number): boolean => {
+      for (let i = 12; i < arr.length; i += 16) {
+        const dx = arr[i] - px;
+        const dz = arr[i + 2] - pz;
+        if (dx * dx + dz * dz <= radSq) return true;
+      }
+      return false;
+    };
+
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cell = this.nearCells.get(`near:${gx},${gz}`);
+        if (!cell) continue;
+
+        if (!out.onWood) {
+          for (let i = 0; i < cell.logsColl.length; i++) {
+            const l = cell.logsColl[i];
+            const sx = l.bx - l.ax;
+            const sz = l.bz - l.az;
+            const lenSq = sx * sx + sz * sz;
+            let t = lenSq > 1e-6 ? ((px - l.ax) * sx + (pz - l.az) * sz) / lenSq : 0.5;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            const dx = px - (l.ax + sx * t);
+            const dz = pz - (l.az + sz * t);
+            const hr = l.radius + 0.55;
+            if (dx * dx + dz * dz <= hr * hr) {
+              out.onWood = true;
+              break;
+            }
+          }
+          if (!out.onWood) {
+            for (let i = 0; i < cell.torchStumps.length; i++) {
+              const s = cell.torchStumps[i];
+              const dx = px - s.x;
+              const dz = pz - s.z;
+              const hr = s.radiusM + 0.5;
+              if (dx * dx + dz * dz <= hr * hr) {
+                out.onWood = true;
+                break;
+              }
+            }
+          }
+          if (!out.onWood && (hasNear(cell.deadBranches, 1.0) || hasNear(cell.bleachedBranches, 1.0))) {
+            out.onWood = true;
+          }
+        }
+
+        if (!out.onRock) {
+          for (let i = 0; i < cell.torchRocks.length; i++) {
+            const r = cell.torchRocks[i];
+            const dx = px - r.x;
+            const dz = pz - r.z;
+            const hr = r.radiusM + 0.35;
+            if (dx * dx + dz * dz <= hr * hr) {
+              out.onRock = true;
+              break;
+            }
+          }
+          if (!out.onRock && (hasNear(cell.graniteOutcrops, 2.25) || hasNear(cell.lichenBoulders, 1.69))) {
+            out.onRock = true;
+          }
+        }
+
+        if (
+          !out.inTallGrass &&
+          (hasNear(cell.tallGrass, 1.69) ||
+            hasNear(cell.reeds, 1.96) ||
+            hasNear(cell.sedges, 1.69) ||
+            hasNear(cell.ferns, 1.44) ||
+            hasNear(cell.fernsShade, 1.44) ||
+            hasNear(cell.tropicalFerns, 1.96) ||
+            hasNear(cell.goldenGrasses, 1.69) ||
+            hasNear(cell.redOatGrasses, 1.69) ||
+            hasNear(cell.elephantGrasses, 2.56) ||
+            hasNear(cell.frostedGrass, 1.44))
+        ) {
+          out.inTallGrass = true;
+        }
+
+        if (!out.inLeafLitter && (hasNear(cell.leafLitters, 2.56) || hasNear(cell.fallenFronds, 2.25))) {
+          out.inLeafLitter = true;
+        }
+        if (!out.inConiferLitter && hasNear(cell.coniferLitters, 2.56)) {
+          out.inConiferLitter = true;
+        }
+      }
+    }
+  }
+
   collectNearbyCasters(px: number, pz: number, maxDist: number, limit: number, out: BlobCaster[]): void {
     if (!this.cfg.ENABLE_DENSE_FOREST) return;
     const gx0 = Math.floor((px - maxDist) / NEAR_CELL_M);

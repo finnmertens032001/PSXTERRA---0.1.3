@@ -3,11 +3,19 @@
  * - Wind noise band-passed & modulated by global wind speed
  * - River/water rushing noise scaling with distance to nearby water
  * - Subtle daytime birdsong chirps & nighttime cricket pulses
- * - Surface-aware footsteps (grass | dirt | rock | asphalt)
+ * - Surface-aware multi-layer footsteps (14 physical ground materials)
  * Unlocked strictly on user gesture; respects master volume and mute state.
  */
 
-export type FootstepSurface = 'grass' | 'dirt' | 'rock' | 'asphalt' | 'splash';
+import {
+  FootstepEngine,
+  type CanonicalFootstepMaterial,
+  type FootstepContext,
+  type FootstepGait,
+  type FootstepSurface,
+} from './footsteps';
+
+export type { CanonicalFootstepMaterial, FootstepContext, FootstepGait, FootstepSurface };
 
 export class AmbienceAudio {
   private ctx: AudioContext | null = null;
@@ -28,6 +36,7 @@ export class AmbienceAudio {
   private torchBreakBuf: AudioBuffer | null = null;
   private torchExtinguishBuf: AudioBuffer | null = null;
   private torchRelightBuf: AudioBuffer | null = null;
+  private readonly footsteps = new FootstepEngine();
   private enabled = true;
   private volume = 0.45;
   private unlocked = false;
@@ -174,8 +183,9 @@ export class AmbienceAudio {
       }
       this.gladePadGain = gladePadGain;
 
-      // Pre-render torch SFX once into reusable AudioBuffers (zero node churn during play)
+      // Pre-render torch SFX & multi-layered footstep variation pools once (zero node churn during play)
       this.bakeTorchBuffers(ctx);
+      this.footsteps.bake(ctx);
 
       this.unlocked = true;
     } catch {
@@ -351,48 +361,17 @@ export class AmbienceAudio {
     }
   }
 
-  playFootstep(surface: FootstepSurface, running: boolean): void {
-    if (!this.unlocked || !this.ctx || !this.noiseBuffer || !this.masterGain || !this.enabled) return;
+  playFootstep(
+    surface: FootstepSurface,
+    runningOrGait: boolean | FootstepGait,
+    context?: FootstepContext,
+  ): void {
+    if (!this.unlocked || !this.ctx || !this.masterGain || !this.enabled) return;
     if (this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
+    const gait: FootstepGait =
+      typeof runningOrGait === 'boolean' ? (runningOrGait ? 'run' : 'walk') : runningOrGait;
     const dest = this.envFilter ?? this.masterGain;
-
-    if (surface === 'splash') {
-      // Wet splashing footstep: bright short burst + lower slosh body
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1450 + Math.random() * 450, now);
-      bp.frequency.exponentialRampToValueAtTime(520, now + 0.16);
-      bp.Q.value = 0.85;
-      const gain = this.ctx.createGain();
-      const peak = running ? 0.22 : 0.14;
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(peak, now + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-      src.connect(bp).connect(gain).connect(dest);
-      src.start(now, Math.random() * 1.2, 0.22);
-      return;
-    }
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = surface === 'rock' || surface === 'asphalt' ? 'bandpass' : 'lowpass';
-    filter.frequency.value =
-      surface === 'grass' ? 700 : surface === 'dirt' ? 1100 : surface === 'rock' ? 1650 : 1900;
-    filter.Q.value = surface === 'rock' || surface === 'asphalt' ? 1.8 : 0.9;
-
-    const gain = this.ctx.createGain();
-    const peak = (running ? 0.16 : 0.1) * (surface === 'grass' ? 0.75 : 1.0);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(peak, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-
-    src.connect(filter).connect(gain).connect(dest);
-    src.start(now, Math.random() * 1.4, 0.11);
+    this.footsteps.play(this.ctx, dest, surface, gait, context);
   }
 
   playSplash(intensity = 0.6): void {

@@ -42,7 +42,7 @@ export function createBiomeTerrainMaterial(
   const biomeCellM = worldSizeM / Math.max(1, effectiveBiomeSrcSize - 1);
 
   mat.customProgramCacheKey = () =>
-    `psx-biome-terrain-v32-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
+    `psx-biome-terrain-v33-${ecoTex ? 'eco' : 'noeco'}-${surfaceTex ? 'surf' : 'nosurf'}-${litterTex ? 'lit' : 'nolit'}-${curvTex ? 'curv' : 'nocuv'}-${waterDepthTex ? 'wdep' : 'nowdep'}-${warmGroundTex ? 'warm' : 'nowarm'}-${palmGroundTex ? 'palm' : 'nopalm'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeBankMap = { value: biomeBankTex };
     shader.uniforms.uBiomeTexSize = { value: biomeTexSize };
@@ -698,15 +698,13 @@ export function createBiomeTerrainMaterial(
             float barePatch = smoothstep(0.38, 0.84, sPatchB * 0.52 + (1.0 - sPatchA) * 0.38 + (bareBias - 0.45) + dithWarm);
             vec3 savCol = mix(savGrass, savSoil, clamp(barePatch * mix(0.76, 0.50, savWet) + mudMask * 0.45, 0.0, 0.94));
 
-            // Subtle winding animal trails carved through grass on flat/gently rolling ground
-            float trailWarpA = sin(wp.y * 0.036 + sPatchA * 2.4) * 14.0 + sin(wp.y * 0.091) * 4.5;
-            float trailWarpB = cos(wp.x * 0.028 + sPatchB * 2.1) * 16.0 + cos(wp.x * 0.077) * 5.0;
-            float dTrailA = abs(fract((wp.x + trailWarpA) * 0.0115) - 0.5) / 0.0115;
-            float dTrailB = abs(fract((wp.y + trailWarpB) * 0.0095) - 0.5) / 0.0095;
-            float trailMask = max(1.0 - smoothstep(0.65, 1.95, dTrailA), 1.0 - smoothstep(0.70, 2.05, dTrailB));
-            trailMask *= (1.0 - smoothstep(0.10, 0.22, warmSlope)) * smoothstep(0.26, 0.58, sPatchA + 0.20);
+            // Organic winding worn dirt streaks (no periodic X/Z crossing grid)
+            float trailBand = sin(wp.x * 0.017 + wp.y * 0.011 + sPatchA * 3.1) * cos(wp.y * 0.014 - wp.x * 0.009 + sPatchB * 2.7);
+            float trailMask = (1.0 - smoothstep(0.01, 0.06, abs(trailBand)))
+              * (1.0 - smoothstep(0.10, 0.22, warmSlope))
+              * smoothstep(0.32, 0.68, sPatchA + 0.14);
             vec3 trailCol = mix(sandyTanCol, lateriteCol, 0.42) * (0.90 + (sandGrain - 0.5) * 0.10);
-            savCol = mix(savCol, trailCol, trailMask * 0.72);
+            savCol = mix(savCol, trailCol, trailMask * 0.62);
 
             // Wet-season shallow rainwater puddles on flat low mud spots
             if (savWet > 0.32) {
@@ -748,23 +746,17 @@ export function createBiomeTerrainMaterial(
             if (oasisFlag > 0.25 || warmDesert > 0.08) {
               // 0-15 m: dark wet silty mud right next to real water
               vec3 wetMudCol = mix(vec3(0.16, 0.12, 0.09), vec3(0.24, 0.18, 0.13), sPatchB);
-              // 15-80 m: dark silty soil + small irrigated alfalfa plots + narrow mud channels
+              // 15-80 m: organic dark silty soil blended with natural lush green grass patches (no square grid)
               vec3 siltySoil = mix(vec3(0.32, 0.24, 0.16), vec3(0.44, 0.34, 0.22), sPatchA);
               vec3 alfalfaCol = mix(vec3(0.19, 0.38, 0.12), vec3(0.29, 0.47, 0.16), sPatchB);
-              vec2 plotUv = wp * 0.09 + vec2(sPatchA * 0.35, sPatchB * 0.35);
-              vec2 cellF = abs(fract(plotUv) - 0.5);
-              float channelLine = 1.0 - smoothstep(0.02, 0.085, min(0.5 - cellF.x, 0.5 - cellF.y));
-              float alfalfaPlot = smoothstep(0.38, 0.64, sPatchA * 0.55 + (1.0 - sPatchB) * 0.45) * (1.0 - channelLine);
-              vec3 innerCol = mix(siltySoil, alfalfaCol, alfalfaPlot * 0.78);
-              innerCol = mix(innerCol, vec3(0.20, 0.15, 0.10), channelLine * 0.68);
-              // 80-150 m: cracked pale clay with crusty pale salt efflorescence
+              float lushPatch = smoothstep(0.30, 0.68, sPatchA * 0.58 + (1.0 - sPatchB) * 0.42 + dithWarm * 0.45);
+              vec3 innerCol = mix(siltySoil, alfalfaCol, lushPatch * 0.80);
+              // 80-150 m: pale clay with organic Voronoi cracked-mud texture & crusty salt patches (no waffle grid)
               vec3 paleClay = mix(vec3(0.67, 0.59, 0.48), vec3(0.75, 0.67, 0.55), sPatchA);
-              float crackA = abs(fract(wp.x * 0.42 + sin(wp.y * 0.31) * 0.35) - 0.5);
-              float crackB = abs(fract(wp.y * 0.39 + cos(wp.x * 0.29) * 0.35) - 0.5);
-              float crackLine = 1.0 - smoothstep(0.01, 0.055, min(crackA, crackB));
+              vec3 clayMudTex = sampleExtraGround(vec2(0.0, 0.0), wp * 0.085);
               float saltCrust = smoothstep(0.56, 0.88, sPatchB * 0.65 + (1.0 - warmSlope * 4.0) * 0.35 + dithWarm);
-              vec3 outerCol = mix(paleClay, vec3(0.84, 0.80, 0.72), saltCrust * 0.64);
-              outerCol *= (1.0 - crackLine * 0.28 * (1.0 - smoothstep(45.0, 120.0, camDist)));
+              vec3 outerCol = mix(paleClay, clayMudTex * vec3(1.06, 1.00, 0.88), 0.35 * (1.0 - smoothstep(45.0, 140.0, camDist)));
+              outerCol = mix(outerCol, vec3(0.84, 0.80, 0.72), saltCrust * 0.58);
               // Smoothly blend outer -> inner -> water-edge mud
               float innerMix = smoothstep(0.30, 0.56, oasisProx + (sPatchA - 0.5) * 0.12);
               float edgeMix = smoothstep(0.84, 0.96, oasisProx + (sPatchB - 0.5) * 0.06);
